@@ -43,8 +43,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         window.title = "Antigravity 网络启动器"
         window.delegate = self
-        window.contentMinSize = NSSize(width: 552, height: 336)
-        window.setContentSize(NSSize(width: 608, height: 348))
+        window.contentMinSize = NSSize(width: 552, height: 290)
+        window.setContentSize(NSSize(width: 608, height: 298))
         let view = window.contentView!
         let title = NSTextField(labelWithString: "代理连接")
         title.font = .systemFont(ofSize: 24, weight: .semibold)
@@ -138,7 +138,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         details.title = opening ? "收起诊断记录" : "显示诊断记录"
         let delta: CGFloat = opening ? 156 : -156
         var f = window.frame; f.origin.y -= delta; f.size.height += delta
-        window.contentMinSize.height = opening ? 492 : 336
+        window.contentMinSize.height = opening ? 446 : 290
         window.setFrame(f, display: true, animate: false)
     }
     @objc func openSettings() {
@@ -195,7 +195,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.controls(self.process == nil)
                 let selected = self.profiles.selectedItem?.representedObject as? String ?? ""
                 let countdown = autoStart && self.wantsAutoStart && v.autoVerify && v.success[selected] != nil
-                self.status.stringValue = countdown ? "5 秒后自动验证。要先登录或跳过检测，请点「直接启动 / 首次登录」。" : "可自动试节点，找到可用节点后启动。首次登录也可选「直接启动 / 首次登录」。"
+                self.status.stringValue = countdown ? "5 秒后自动验证，将使用少量模型额度。首次登录可点「直接启动 / 首次登录」。" : "自动验证会使用少量模型额度。首次使用可直接启动，在 Antigravity 中登录。"
                 self.note("自动选节点每轮最多试 8 个，最多做 3 次 CLI 验证，模型测试会使用少量额度。")
                 if countdown { self.cancel.isHidden = false; self.timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in self?.begin() } }
             }

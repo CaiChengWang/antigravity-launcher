@@ -206,10 +206,11 @@ class Fixture {
                 Session().run(uid, profiles[uid], "A", "direct")
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
             local = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+            local.set_tunnel("127.0.0.1", direct)
             self.addCleanup(c.close)
             self.addCleanup(local.close)
             self.assertEqual(get(c, "http://www.google.com/probe"), b"A")
-            self.assertEqual(get(local, f"http://127.0.0.1:{direct}/probe"), b"direct")
+            self.assertEqual(get(local, "/probe"), b"direct")
             local_src = local.sock.getsockname()[1]
             api = core.api
 
@@ -225,7 +226,7 @@ class Fixture {
             self.assertEqual(api(runtime, "/proxies/" + core.GROUP)["now"], "B")
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=4)) as fresh:
                 self.assertEqual(get(fresh, "http://www.google.com/probe"), b"B")
-            self.assertEqual(get(local, f"http://127.0.0.1:{direct}/probe"), b"direct")
+            self.assertEqual(get(local, "/probe"), b"direct")
             self.assertEqual(local.sock.getsockname()[1], local_src)
             self.assertEqual(win.desktop_processes(exe)[0].pid, pid)
             self.assertNotIn("success", core.preferences())
