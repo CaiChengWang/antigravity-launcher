@@ -39,9 +39,6 @@ event_listener = None
 APP_ID = "com.google.antigravity"
 GROUP = "Antigravity"
 AUTO = ""
-MAX_NODES = 8
-MAX_CLI_PROBES = 3
-ROUND_SECONDS = 90
 PROMPT = "Output exactly these six ASCII characters: AGY_OK"
 MODEL = "gemini-4-hydrogen-medium"
 API_HOSTS = {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com",
@@ -59,12 +56,6 @@ PROXY_DOMAINS = tuple(sorted(API_HOSTS)) + (
 
 class Stop(Exception):
     """A problem which changing nodes cannot safely resolve."""
-
-
-class MoreNodes(Stop):
-    def __init__(self, tried, remaining):
-        super().__init__(f"本轮未找到可用节点。还有 {remaining} 个未试，可点「继续尝试剩余节点」。")
-        self.tried = tried
 
 
 class AccountStop(Stop):
@@ -356,9 +347,6 @@ def switch_node(folder, info, previous, choice, is_running, open_probe, cli, mon
         raise Stop("所选节点已从当前订阅移除。")
     start = nodes.index(current) + 1 if current in nodes else 0
     options = [choice] if choice else [n for n in nodes[start:] + nodes[:start] if n != current]
-    if monitor:
-        options = monitor.remaining(options)
-    options = options[:MAX_NODES]
     if not options:
         raise Stop("当前订阅没有其他候选节点。")
     if not cli or not cli.is_file():
@@ -366,17 +354,16 @@ def switch_node(folder, info, previous, choice, is_running, open_probe, cli, mon
 
     def check_session():
         if monitor:
-            monitor.check_enabled()
+            monitor.check_failure()
         if not is_running():
             raise Stop("桌面会话已结束。")
 
     check_session()
-    event("progress", f"当前仍使用 {current}。正在独立验证候选节点，每轮最多发送 {MAX_CLI_PROBES} 次模型测试。")
+    event("progress", f"当前仍使用 {current}。将依次验证候选节点，跳过 China。模型测试按实际尝试次数消耗额度。")
     try:
         with open_probe() as probe:
             probe_folder, port = probe[:2]
-            target, _ = probe_nodes(options, probe_folder, port, (), cli, check_session, switching=True,
-                                    on_attempt=monitor.tried.add if monitor else None)
+            target, _ = probe_nodes(options, probe_folder, port, (), cli, check_session, switching=True)
     except (Stop, OSError) as exc:
         check_session()
         reason = str(exc) if isinstance(exc, Stop) else "无法连接测试代理。"
@@ -390,7 +377,7 @@ def switch_node(folder, info, previous, choice, is_running, open_probe, cli, mon
         error_type = AccountStop if isinstance(exc, AccountStop) else Stop
         raise error_type(f"{reason} 保留当前节点 {current}。") from exc
     if monitor:
-        monitor.before_commit()
+        monitor.check_failure(final=True)
     check_session()
     active = api(folder, path)["now"]
     if active != current:
@@ -443,12 +430,6 @@ class AutoSwitch:
         self.feed = ModelFailures(root or HOME / ".gemini/antigravity/brain")
         self.context = None
         self.next_poll = self.cooldown = 0
-        self.tried = set()
-
-    def remaining(self, options):
-        if all(node in self.tried for node in options):
-            self.tried.clear()
-        return [node for node in options if node not in self.tried]
 
     def check_enabled(self):
         if self.owner_alive and not self.owner_alive():
@@ -465,7 +446,7 @@ class AutoSwitch:
                 pass
         return False
 
-    def before_commit(self):
+    def check_failure(self, *, final=False):
         self.check_enabled()
         blocked, _ = self.feed.poll()
         if blocked:
@@ -473,8 +454,10 @@ class AutoSwitch:
         if self.trigger is not None:
             if self.feed.failures.get(self.trigger) is not self.trigger_streak:
                 raise Stop("原对话已恢复或已开始新的请求。")
-        elif self.connected():
-            raise Stop("原节点的网络连接已恢复。")
+        elif final or time.monotonic() >= self.next_net:
+            self.next_net = time.monotonic() + 60
+            if self.connected():
+                raise Stop("原节点的网络连接已恢复。")
 
     def tick(self, node, switch):
         now = time.monotonic()
@@ -491,7 +474,6 @@ class AutoSwitch:
             self.paused = False
             self.net_failures = 0
             self.next_net = now + 60
-            self.tried.clear()
             self.feed.reset()
         if not setting[0] or self.paused:
             return
@@ -768,28 +750,24 @@ def probe_candidates(profile, primary, priority, folder, port, skipped=(), cli=N
     return probe_nodes(options, folder, port, skipped, cli, check_cancel)
 
 
-def probe_nodes(options, folder, port, skipped, cli, check_cancel, *, switching=False, on_attempt=None):
-    tried = set(skipped).intersection(options)
-    pending = [n for n in options if n not in tried]
+def probe_nodes(options, folder, port, skipped, cli, check_cancel, *, switching=False):
+    excluded = set(skipped)
+    pending = [node for node in dict.fromkeys(options) if node not in excluded]
     if not pending:
-        raise Stop("当前订阅已没有未试节点。再次点击可从头尝试。")
-    batch = pending[:MAX_NODES]
-    probes = 0
-    deadline = time.monotonic() + ROUND_SECONDS
-    for idx, node in enumerate(batch, 1):
+        raise Stop("当前订阅没有未试节点。")
+    china_count = 0
+    for idx, node in enumerate(pending, 1):
         if check_cancel:
             check_cancel()
-        if time.monotonic() >= deadline:
-            break
-        tried.add(node)
-        if on_attempt:
-            on_attempt(node)
-        event("progress", f"尝试节点 {idx}/{len(batch)} · {node}")
+        event("progress", f"尝试节点 {idx}/{len(pending)} · {node}")
         try:
             select_node(folder, node)
             country = network_check(port)
             event("progress", "Google 条款页（未登录）地区：" + country)
-            probes += 1
+            if country.strip().casefold() == "china":
+                china_count += 1
+                event("progress", f"{node} 已跳过：条款页地区为 China，未调用模型。")
+                continue
             if check_cancel:
                 check_cancel()
             cli_check(folder, port, cli, route_node=node if switching else None)
@@ -803,13 +781,8 @@ def probe_nodes(options, folder, port, skipped, cli, check_cancel, *, switching=
             return node, False
         except TryNext as why:
             event("progress", f"{node} 未通过：{why}")
-            if probes >= MAX_CLI_PROBES:
-                break
-    if switching:
-        raise Stop(f"本轮已试 {len(tried)} 个候选节点，均未完成模型验证。可另选节点重试。")
-    if len(tried) < len(options):
-        raise MoreNodes([n for n in options if n in tried], len(options) - len(tried))
-    raise Stop(f"已试完此订阅的 {len(options)} 个候选节点，均未通过。可更换订阅或重新尝试。")
+    skipped_note = f"其中 {china_count} 个地区为 China，已跳过模型测试。" if china_count else ""
+    raise Stop(f"已检查全部 {len(pending)} 个候选节点，没有节点通过验证。{skipped_note}")
 
 
 def check_and_start(uid, choice, verify=True, skipped=()):
@@ -954,9 +927,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except MoreNodes as exc:
-        event("retry", str(exc), tried=exc.tried)
-        sys.exit(1)
     except (Stop, TryNext) as exc:
         event("error", str(exc))
         sys.exit(1)

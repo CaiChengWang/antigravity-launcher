@@ -51,6 +51,7 @@ class MonitorTests(unittest.TestCase):
         with p.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         os.utime(p, (self.now, self.now))
+        self.now += 0.001  # The reader observes the event after its serialized timestamp.
 
     def fail_twice(self):
         self.record()
@@ -191,17 +192,24 @@ class MonitorTests(unittest.TestCase):
         cli.assert_called_once()
         self.assertEqual(actual, ["A"])
 
-    def test_failed_candidates_rotate_and_only_verified_candidate_commits(self):
+    def test_failed_candidates_continue_in_same_scan_and_only_verified_candidate_commits(self):
         actual, cli = self.exercise_switch([core.TryNext("模型超时") for _ in range(3)] + [None])
-        self.fail_twice()
-        self.tick()
-        self.assertEqual(actual, ["A"])
-        self.tick(301)
         self.fail_twice()
         self.tick()
         self.assertEqual([c.kwargs["route_node"] for c in cli.call_args_list], list("BCDE"))
         self.assertEqual(actual, ["A", "E"])
         self.assertIn("switched", [e["kind"] for e in self.events])
+
+    def test_recovery_stops_search_before_more_model_probes(self):
+        def recover_then_fail(*args, **kwargs):
+            self.record(kind="PLANNER_RESPONSE")
+            raise core.TryNext("候选节点连接失败")
+
+        actual, cli = self.exercise_switch(recover_then_fail)
+        self.fail_twice()
+        self.tick()
+        cli.assert_called_once()
+        self.assertEqual(actual, ["A"])
 
     def test_missing_login_during_probe_keeps_current_node_and_pauses(self):
         actual, cli = self.exercise_switch(core.LoginRequired("需要登录"))

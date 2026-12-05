@@ -4,15 +4,14 @@ import Foundation
 struct Subscription: Decodable { let id: String; let label: String; let nodes: [String] }
 struct LiveSession: Decodable { let id: String; let pid: Int32; let profile: String; var node: String; let nodes: [String] }
 struct Catalog: Decodable { let profiles: [Subscription]; let selected: String?; let choice: String?; let success: [String: String]; let autoVerify: Bool; let live: LiveSession? }
-struct Update: Decodable { let kind: String; let message: String; let tried: [String]?; let node: String?; let live: LiveSession? }
+struct Update: Decodable { let kind: String; let message: String; let node: String?; let live: LiveSession? }
 
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 608, height: 340),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     let profiles = NSPopUpButton()
     let nodes = NSPopUpButton()
-    static let autoTitle = "自动尝试节点并启动"
-    let start = NSButton(title: Controller.autoTitle, target: nil, action: nil)
+    let start = NSButton(title: "自动尝试节点并启动", target: nil, action: nil)
     let direct = NSButton(title: "直接启动 / 首次登录", target: nil, action: nil)
     let cancel = NSButton(title: "取消", target: nil, action: nil)
     let login = NSButton(title: "登录官方 CLI…", target: nil, action: nil)
@@ -40,9 +39,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var closing = false
     var finalEvent = false
     var wantsAutoStart = true
-    var triedNodes: [String] = [] {
-        didSet { start.title = triedNodes.isEmpty ? Self.autoTitle : "继续尝试剩余节点" }
-    }
     let setup = Setup()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -244,7 +240,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let selected = self.profiles.selectedItem?.representedObject as? String ?? ""
                 let countdown = autoStart && self.wantsAutoStart && v.autoVerify && v.success[selected] != nil
                 self.status.stringValue = countdown ? "5 秒后自动验证，将使用少量模型额度。首次登录可点「直接启动 / 首次登录」。" : "自动验证会使用少量模型额度。首次使用可直接启动，在 Antigravity 中登录。"
-                self.note("自动选节点每轮最多试 8 个，最多做 3 次 CLI 验证，模型测试会使用少量额度。")
+                self.note("将逐个检查候选节点，找到可用节点或全部试完即停止。条款页显示 China 时跳过，其余节点的模型测试会使用额度。")
                 if countdown { self.cancel.isHidden = false; self.timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in self?.begin() } }
             }
         }
@@ -268,7 +264,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             controls(false)
             return
         }
-        triedNodes = []
         timer?.invalidate(); timer = nil
         status.stringValue = "请选择启动方式。"
     }
@@ -342,8 +337,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         phase.stringValue = verify ? "正在验证" : "正在启动"; phase.textColor = .controlAccentColor
         output.string = ""; attached = false; finalEvent = false; controls(false)
         status.stringValue = verify ? "正在验证代理…" : "正在通过所选节点启动…"
-        let prior = (try? JSONEncoder().encode(triedNodes)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-        let args = verify ? ["start", profile, node, prior] : ["direct", profile, node]
+        let args = [verify ? "start" : "direct", profile, node]
         let p = newProcess(args); let pipe = Pipe(); p.standardOutput = pipe; process = p
         do { try p.run() } catch { process = nil; fail("检测进程未能启动。"); return }
         readUpdates(p, pipe) { [weak self] _ in
@@ -372,7 +366,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
             p.waitUntilExit()
-            let final = ["switched", "liveStatus", "error", "done", "retry"].contains(lastKind)
+            let final = ["switched", "liveStatus", "error", "done"].contains(lastKind)
             DispatchQueue.main.async { finished(final) }
         }
     }
@@ -382,8 +376,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "attached": if let session = u.live { enterLive(session) }
         case "ready": attached = true; controls(false)
         case "done": finalEvent = true; closing = true
-        case "retry": phase.stringValue = "可继续尝试"; triedNodes = u.tried ?? []; finalEvent = true
-        case "error": phase.stringValue = "需处理"; phase.textColor = .systemOrange; triedNodes = []; finalEvent = true
+        case "error": phase.stringValue = "需处理"; phase.textColor = .systemOrange; finalEvent = true
         default: break
         }
     }

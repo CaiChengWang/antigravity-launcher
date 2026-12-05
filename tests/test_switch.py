@@ -21,8 +21,8 @@ class SwitchTests(unittest.TestCase):
         self.puts = []
         self.stack.enter_context(patch.object(core, "event_listener", lambda _: None))
         self.stack.enter_context(patch.object(core, "api", self.controller))
-        self.stack.enter_context(patch.object(core, "select_node"))
-        self.stack.enter_context(patch.object(core, "network_check", return_value="Test"))
+        self.select = self.stack.enter_context(patch.object(core, "select_node"))
+        self.network = self.stack.enter_context(patch.object(core, "network_check", return_value="Test"))
         self.cli = self.stack.enter_context(patch.object(core, "cli_check"))
 
     def controller(self, folder, path, payload=None, **kwargs):
@@ -35,10 +35,10 @@ class SwitchTests(unittest.TestCase):
             self.node = payload["name"]
         return {"now": self.node}
 
-    def switch(self, target=""):
+    def switch(self, target="", nodes="ABCDE"):
         core.switch_node(
             self.live,
-            {"nodes": list("ABCDE")},
+            {"nodes": list(nodes)},
             "A",
             target,
             lambda: True,
@@ -63,12 +63,46 @@ class SwitchTests(unittest.TestCase):
                 self.cli.assert_called_once()
                 self.assertEqual(self.puts, [])
 
-    def test_probe_budget(self):
-        self.cli.side_effect = core.TryNext("模型超时")
-        with self.assertRaisesRegex(core.Stop, "已试 3 个"):
-            self.switch()
-        self.assertEqual(self.cli.call_count, 3)
+    def test_switch_reaches_candidate_beyond_eight_and_fourth_model_test(self):
+        nodes = list("ABCDEFGHIJKL")
+        self.network.side_effect = [" cHiNa "] * 7 + ["Japan"] * 4
+        self.cli.side_effect = [core.TryNext("模型超时")] * 3 + [None]
+        self.switch(nodes=nodes)
+        self.assertEqual([call.args[1] for call in self.select.call_args_list], nodes[1:])
+        self.assertEqual([call.kwargs["route_node"] for call in self.cli.call_args_list], nodes[8:])
+        self.assertEqual(self.puts, ["L"])
+
+    def test_start_checks_each_candidate_once_without_a_round_deadline(self):
+        nodes = [str(i) for i in range(12)]
+        profile = {"nodes": nodes, "fallback_groups": []}
+        self.network.side_effect = ["China"] * 11 + ["Hong Kong"]
+        with patch.object(core.time, "monotonic", side_effect=range(0, 3000, 120)):
+            result = core.probe_candidates(profile, nodes, [nodes[0]], self.probe, 7890)
+        self.assertEqual(result, (nodes[-1], True))
+        self.assertEqual([call.args[1] for call in self.select.call_args_list], nodes)
+        self.cli.assert_called_once()
+
+    def test_all_china_finishes_without_cli_or_changing_live_node(self):
+        self.network.return_value = "China"
+        with self.assertRaisesRegex(core.Stop, "其中 10 个地区为 China"):
+            self.switch(nodes="ABCDEFGHIJK")
+        self.assertEqual(self.network.call_count, 10)
+        self.cli.assert_not_called()
         self.assertEqual(self.puts, [])
+
+    def test_explicit_china_node_only_checks_the_requested_node(self):
+        self.network.return_value = "China"
+        with self.assertRaisesRegex(core.Stop, "保留当前节点 A"):
+            self.switch("C")
+        self.select.assert_called_once_with(self.probe, "C")
+        self.cli.assert_not_called()
+        self.assertEqual(self.puts, [])
+
+    def test_unknown_country_still_requires_model_validation(self):
+        self.network.return_value = "页面未列明"
+        self.switch("B")
+        self.cli.assert_called_once()
+        self.assertEqual(self.puts, ["B"])
 
     def test_changed_live_node_is_preserved(self):
         self.cli.side_effect = lambda *a, **kw: setattr(self, "node", "C")

@@ -35,7 +35,6 @@ class Window:
         self.node = None
         self.switching = False
         self.auto_busy = False
-        self.skipped = []
         self.status = tk.StringVar(value="正在读取 Clash Verge 订阅…")
         self.phase = tk.StringVar(value="待启动")
         self.style = ttk.Style(root)
@@ -183,7 +182,6 @@ class Window:
         self.selection_changed()
 
     def selection_changed(self):
-        self.skipped = []
         if self.node:
             self.status.set(f"当前节点　{self.node}。切换前会验证模型并使用少量额度。")
         self.controls()
@@ -195,7 +193,7 @@ class Window:
         self.nodes_box.configure(state="readonly" if can_pick else "disabled")
         self.refresh_btn.configure(state="disabled" if busy else "normal")
         self.primary.configure(
-            text="切换节点" if self.node else "继续尝试剩余节点" if self.skipped else "自动尝试节点并启动",
+            text="切换节点" if self.node else "自动尝试节点并启动",
             state="normal" if can_pick else "disabled",
         )
         self.setup_btn.configure(state="disabled" if busy and not self.node else "normal")
@@ -232,18 +230,18 @@ class Window:
         choice = self.nodes_box.get() if self.nodes_box.current() > 0 else ""
         self.session = Session()
         self.phase.set("正在验证" if mode == "verify" else "正在启动")
-        self.say("正在为 Antigravity 启动专用代理。其他应用沿用原有网络设置。")
-        self.controls()
-        self.worker(
-            self.session.run, (uid, self.profiles[uid], choice, mode, tuple(self.skipped)), "finished"
+        self.say(
+            "将逐个检测候选节点，跳过 China。模型测试按实际尝试次数消耗额度。"
+            if mode == "verify"
+            else "正在为 Antigravity 启动专用代理。其他应用沿用原有网络设置。"
         )
+        self.controls()
+        self.worker(self.session.run, (uid, self.profiles[uid], choice, mode), "finished")
 
     def worker(self, fn, args, final):
         def run():
             try:
                 fn(*args)
-            except core.MoreNodes as e:
-                core.event("retry", str(e), tried=e.tried)
             except (core.Stop, core.TryNext) as e:
                 core.event("error", str(e))
             except Exception as e:
@@ -286,7 +284,6 @@ class Window:
                 self.phase.set("会话运行中")
                 mode = "已开启" if self.auto_enabled.get() else "已关闭"
                 self.say(f"当前使用 {self.node}。自动切换{mode}，验证备用节点会使用少量额度。")
-                self.skipped = []
                 self.nodes_box["values"] = ["自动尝试其他节点"] + self.profiles[
                     self.uids[self.profiles_box.current()]
                 ]["preferred"]
@@ -299,13 +296,9 @@ class Window:
                 self.phase.set("验证备用节点" if self.auto_busy else "会话运行中")
             elif k == "monitorPaused":
                 self.phase.set("自动切换已暂停")
-            elif k == "retry":
-                self.skipped = e["tried"]
-                self.phase.set("可继续尝试")
             elif k == "error":
                 if not self.node:
                     self.phase.set("需处理")
-                    self.skipped = []
             elif k == "done":
                 self.phase.set("待启动")
             elif k == "switch-finished":
