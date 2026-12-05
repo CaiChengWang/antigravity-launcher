@@ -1,0 +1,229 @@
+"""Runs on Windows with loopback-only fixtures and a pinned real Mihomo executable."""
+
+import contextlib
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import queue
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+root = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(root / "Resources"), str(root / "windows")]
+import launcher as core
+import app as gui
+from session import Session
+import win_system as win
+
+
+def until(check, seconds=12):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.1)
+    raise AssertionError("Observation timed out")
+
+
+@contextlib.contextmanager
+def web(name):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            data = name.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_CONNECT(self):
+            # Terminate this synthetic tunnel locally; never forward it to its requested host.
+            self.send_response_only(200, "Connection Established")
+            self.end_headers()
+            self.close_connection = False
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join()
+
+
+def get(c, url):
+    c.request("GET", url)
+    r = c.getresponse()
+    data = r.read()
+    assert r.status == 200, r.status
+    return data
+
+
+class WindowsTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        temp = self.stack.enter_context(tempfile.TemporaryDirectory())
+        self.folder = Path(temp)
+        for key, value in [
+            ("STATE", self.folder),
+            ("PREFS", self.folder / "prefs.json"),
+            ("VERGE", self.folder / "verge"),
+        ]:
+            self.stack.enter_context(patch.object(core, key, value))
+        self.stack.enter_context(patch.object(core, "event_listener", lambda e: None))
+
+    def test_gui_empty_and_disclosure(self):
+        root = gui.tk.Tk()
+        try:
+            ui = gui.Window(root)
+            root.update()
+            self.assertEqual(ui.phase.get(), "需配置")
+            self.assertFalse(ui.log.winfo_ismapped())
+            ui.details.invoke()
+            root.update()
+            self.assertTrue(ui.log.winfo_ismapped())
+            ui.setup_btn.invoke()
+            root.update()
+            self.assertTrue(ui.setup_window.winfo_exists())
+            self.assertEqual(str(ui.primary["state"]), "disabled")
+        finally:
+            root.destroy()
+
+    def test_cli_timeout_and_auth_classes(self):
+        code, out, err = win.cli_output([sys.executable, "-c", "print('ok')"], os.environ, self.folder, 5)
+        self.assertEqual((code, out, err), (0, "ok", ""))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            win.cli_output([sys.executable, "-c", "import time;time.sleep(60)"], os.environ, self.folder, 0.4)
+        self.assertIsInstance(core.classify("UNAUTHENTICATED"), core.LoginRequired)
+        self.assertIsInstance(core.classify("User location is not supported"), core.TryNext)
+        self.assertNotIsInstance(core.classify("quota exceeded"), core.TryNext)
+
+    def test_desktop_and_live_routing(self):
+        exe = self.folder / "Antigravity.exe"
+        record = self.folder / "desktop.json"
+        stop = self.folder / "exit"
+        cs = self.folder / "desktop.cs"
+        cs.write_text("""using System;
+using System.IO;
+using System.Threading;
+class Fixture {
+    static void Main(string[] args) {
+        File.WriteAllLines(Environment.GetEnvironmentVariable("AGY_FIXTURE_RECORD"),
+                           new string[] {Environment.GetEnvironmentVariable("HTTPS_PROXY"), String.Join(" ", args)});
+        for(int i=0;i<900 && !File.Exists(Environment.GetEnvironmentVariable("AGY_FIXTURE_EXIT"));i++) Thread.Sleep(100);
+    }
+}""")
+        csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        subprocess.run([str(csc), "/nologo", "/target:winexe", "/out:" + str(exe), str(cs)], check=True)
+        self.stack.enter_context(
+            patch.dict(os.environ, AGY_FIXTURE_RECORD=str(record), AGY_FIXTURE_EXIT=str(stop))
+        )
+        p1 = self.stack.enter_context(web("A"))
+        p2 = self.stack.enter_context(web("B"))
+        direct = self.stack.enter_context(web("direct"))
+        profdir = core.VERGE / "profiles"
+        profdir.mkdir(parents=True)
+        profile = profdir / "local.yaml"
+        profile.write_text(
+            json.dumps(
+                {
+                    "proxies": [
+                        {"name": n, "type": "http", "server": "127.0.0.1", "port": p}
+                        for n, p in [("A", p1), ("B", p2)]
+                    ]
+                }
+            )
+        )
+        (core.VERGE / "profiles.yaml").write_text(
+            json.dumps(
+                {
+                    "current": "test",
+                    "items": [{"uid": "test", "name": "test", "type": "local", "file": profile.name}],
+                }
+            )
+        )
+        core.secure_json(core.PREFS, {"paths": {"app": str(exe), "core": os.environ["AGY_TEST_CORE"]}})
+        uid, profiles = core.read_profiles()
+        sess = Session()
+        events = queue.Queue()
+        core.event_listener = events.put
+        errors = []
+
+        def worker():
+            try:
+                sess.run(uid, profiles[uid], "A", "direct")
+            except Exception as err:
+                errors.append(err)
+
+        t = threading.Thread(target=worker)
+        t.start()
+
+        def live():
+            if errors:
+                raise errors[0]
+            return sess.live and record.exists() and record.stat().st_size
+
+        try:
+            until(live)
+            url, args = record.read_text().splitlines()
+            port = int(url.split(":")[-1])
+            self.assertIn("--proxy-server=" + url, args)
+            self.assertIn("10.0.0.0/8", args)
+            info = sess.live
+            runtime = info["folder"]
+            pid = win.desktop_processes(exe)[0].pid
+            with self.assertRaisesRegex(core.Stop, "已运行"):
+                Session().run(uid, profiles[uid], "A", "direct")
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+            local = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+            self.addCleanup(c.close)
+            self.addCleanup(local.close)
+            self.assertEqual(get(c, "http://www.google.com/probe"), b"A")
+            self.assertEqual(get(local, f"http://127.0.0.1:{direct}/probe"), b"direct")
+            local_src = local.sock.getsockname()[1]
+            api = core.api
+
+            def controller(folder, path, *a, **kw):
+                if "/healthcheck?" in path:
+                    path = path.replace(
+                        "https%3A%2F%2Fwww.google.com%2Fgenerate_204", "http%3A%2F%2Fwww.google.com%2Fprobe"
+                    )
+                return api(folder, path, *a, **kw)
+
+            with patch.object(core, "api", controller):
+                sess.switch("A", "B")
+            self.assertEqual(api(runtime, "/proxies/" + core.GROUP)["now"], "B")
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=4)) as fresh:
+                self.assertEqual(get(fresh, "http://www.google.com/probe"), b"B")
+            self.assertEqual(get(local, f"http://127.0.0.1:{direct}/probe"), b"direct")
+            self.assertEqual(local.sock.getsockname()[1], local_src)
+            self.assertEqual(win.desktop_processes(exe)[0].pid, pid)
+            self.assertNotIn("success", core.preferences())
+        finally:
+            stop.touch()
+            t.join(20)
+        self.assertFalse(t.is_alive())
+        self.assertFalse(errors, errors)
+        self.assertFalse(runtime.exists())
+        with self.assertRaises(OSError), socket.create_connection(("127.0.0.1", port), timeout=1):
+            pass
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

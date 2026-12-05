@@ -24,5 +24,5 @@ fi
 app="Antigravity 网络启动器.app"
 "./build/$app/Contents/MacOS/Launcher" --install-from-git "$HOME"
 if [[ "${1:-}" != "--no-open" ]]; then
-    /usr/bin/open "$HOME/Applications/$app" --args --setup
+    /usr/bin/open "$HOME/Applications/$app"
 fi

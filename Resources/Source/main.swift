@@ -7,8 +7,8 @@ struct Catalog: Decodable { let profiles: [Subscription]; let selected: String?;
 struct Update: Decodable { let kind: String; let message: String; let tried: [String]?; let node: String?; let live: LiveSession? }
 
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 574, height: 450),
-                          styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 608, height: 340),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     let profiles = NSPopUpButton()
     let nodes = NSPopUpButton()
     static let autoTitle = "自动尝试节点并启动"
@@ -18,10 +18,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let login = NSButton(title: "登录官方 CLI…", target: nil, action: nil)
     let currentLabel = NSTextField(labelWithString: "")
     let switchButton = NSButton(title: "切换节点", target: nil, action: nil)
-    let migrate = NSButton(title: "Git 换机安装…", target: nil, action: nil)
+    let settings = NSButton(title: "环境设置…", target: nil, action: nil)
     let refresh = NSButton(title: "刷新订阅", target: nil, action: nil)
     let status = NSTextField(wrappingLabelWithString: "")
     let output = NSTextView()
+    let phase = NSTextField(labelWithString: "待启动")
+    let details = NSButton(title: "显示诊断记录", target: nil, action: nil)
+    let logScroll = NSScrollView()
     var catalog: Catalog?
     var process: Process?
     var timer: Timer?
@@ -35,36 +38,79 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var triedNodes: [String] = [] {
         didSet { start.title = triedNodes.isEmpty ? Self.autoTitle : "继续尝试剩余节点" }
     }
-    let migration = Migration()
+    let setup = Setup()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window.title = "Antigravity 网络启动器"
         window.delegate = self
+        window.contentMinSize = NSSize(width: 552, height: 336)
+        window.setContentSize(NSSize(width: 608, height: 348))
         let view = window.contentView!
-        func add(_ v: NSView, _ x: Int, _ y: Int, _ w: Int, _ h: Int) {
-            v.frame = NSRect(x: x, y: y, width: w, height: h); view.addSubview(v)
+        let title = NSTextField(labelWithString: "代理连接")
+        title.font = .systemFont(ofSize: 24, weight: .semibold)
+        let icon = NSImageView(image: NSImage(systemSymbolName: "network", accessibilityDescription: nil)!)
+        icon.contentTintColor = .systemTeal
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 25, weight: .medium)
+        phase.font = .systemFont(ofSize: 13, weight: .medium); phase.textColor = .secondaryLabelColor
+        func line(_ items: [NSView], gap: CGFloat = 8) -> NSStackView {
+            let row = NSStackView(views: items); row.orientation = .horizontal; row.spacing = gap
+            row.alignment = .centerY; return row
         }
-        add(NSTextField(labelWithString: "订阅"), 24, 394, 40, 22)
-        add(profiles, 70, 393, 478, 27)
-        add(NSTextField(labelWithString: "节点"), 24, 356, 40, 22)
-        add(nodes, 70, 355, 478, 27)
-        status.font = .systemFont(ofSize: 13, weight: .medium)
-        add(status, 26, 300, 522, 40)
-        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+        func spacer() -> NSView {
+            let v = NSView(); v.setContentHuggingPriority(.defaultLow, for: .horizontal); return v
+        }
+        let heading = line([icon, title, spacer(), phase], gap: 12)
+        for b in [login, refresh, cancel, direct, start, switchButton, settings, details] {
+            b.bezelStyle = .rounded; b.target = self
+            b.setContentHuggingPriority(.required, for: .horizontal)
+        }
+        start.bezelColor = .controlAccentColor; switchButton.bezelColor = .controlAccentColor
+        switchButton.isHidden = true; currentLabel.isHidden = true; cancel.isHidden = true
+        start.isEnabled = false; direct.isEnabled = false
+        switchButton.action = #selector(switchNode)
+        switchButton.toolTip = "先测新节点的 Google 连通性，再切换。生成中的回复可能中断。"
+        settings.action = #selector(openSettings); details.action = #selector(toggleDetails)
+        refresh.title = "刷新"; refresh.toolTip = "重新读取 Clash Verge 已导入的订阅"
+        let labels = ["订阅", "节点"].map { NSTextField(labelWithString: $0) }
+        for l in labels { l.font = .systemFont(ofSize: 13, weight: .medium); l.textColor = .secondaryLabelColor; l.widthAnchor.constraint(equalToConstant: 42).isActive = true }
+        for picker in [profiles, nodes] {
+            picker.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        let first = line([labels[0], profiles, refresh]); let second = line([labels[1], nodes])
+        let form = NSStackView(views: [first, second]); form.orientation = .vertical; form.alignment = .leading; form.spacing = 10
+        form.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        let box = NSBox()
+        box.boxType = .custom; box.borderWidth = 1; box.cornerRadius = 9
+        box.fillColor = .controlBackgroundColor; box.borderColor = .separatorColor
+        box.contentViewMargins = .zero; box.contentView = form
+        for row in [first, second] { row.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -28).isActive = true }
+        status.font = .systemFont(ofSize: 13); status.textColor = .secondaryLabelColor
+        status.setContentCompressionResistancePriority(.required, for: .vertical)
+        currentLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        let actions = line([currentLabel, spacer(), cancel, direct, start, switchButton])
+        let utilities = line([details, spacer(), login, settings])
+        for b in [details, login, settings] { b.controlSize = .small }
+        let divider = NSBox(); divider.boxType = .separator
+        logScroll.hasVerticalScroller = true; logScroll.borderType = .bezelBorder
         output.isEditable = false; output.isSelectable = true
         output.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        output.textContainerInset = NSSize(width: 7, height: 7)
-        output.autoresizingMask = [.width]; scroll.documentView = output
-        add(scroll, 24, 114, 526, 180)
-        add(login, 23, 68, 127, 32); add(refresh, 152, 68, 88, 32); add(cancel, 478, 68, 74, 32)
-        add(direct, 212, 24, 162, 32); add(start, 376, 24, 176, 32)
-        add(currentLabel, 26, 69, 520, 24); currentLabel.isHidden = true
-        add(switchButton, 376, 24, 176, 32)
-        switchButton.isHidden = true
-        switchButton.action = #selector(switchNode)
-        switchButton.toolTip = "先测新节点到 Google 的连通性，通过后切换。旧节点上的回复可能中断。"
-        add(migrate, 23, 24, 125, 32); migrate.action = #selector(openMigration)
-        for button in [login, refresh, cancel, direct, start, switchButton, migrate] { button.bezelStyle = .rounded; button.target = self }
+        output.textContainerInset = NSSize(width: 8, height: 7)
+        output.autoresizingMask = [.width]; logScroll.documentView = output
+        logScroll.isHidden = true
+        let rows: [NSView] = [heading, box, status, actions, divider, utilities, logScroll]
+        let page = NSStackView(views: rows); page.orientation = .vertical; page.alignment = .leading; page.spacing = 11
+        view.addSubview(page); page.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            page.topAnchor.constraint(equalTo: view.topAnchor, constant: 20),
+            page.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            page.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+            page.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -12),
+            box.heightAnchor.constraint(equalToConstant: 90)
+        ])
+        for row in rows { row.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true }
+        let logHeight = logScroll.heightAnchor.constraint(equalToConstant: 144)
+        logHeight.priority = .defaultHigh; logHeight.isActive = true
         start.toolTip = "先试所选节点，再试上次验证成功及订阅中的候选。网络或地区失败时自动切换。"
         start.action = #selector(begin); start.keyEquivalent = "\r"
         direct.action = #selector(beginDirect); direct.toolTip = "用所选节点打开桌面客户端。可在客户端登录；此按钮不会发送模型测试。"
@@ -80,15 +126,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.center(); show()
         if CommandLine.arguments.contains("--setup") {
             wantsAutoStart = false
-            DispatchQueue.main.async { self.openMigration() }
+            DispatchQueue.main.async { self.openSettings() }
         } else {
             loadCatalog()
         }
     }
 
-    @objc func openMigration() {
+    @objc func toggleDetails() {
+        let opening = logScroll.isHidden
+        logScroll.isHidden = !opening
+        details.title = opening ? "收起诊断记录" : "显示诊断记录"
+        let delta: CGFloat = opening ? 156 : -156
+        var f = window.frame; f.origin.y -= delta; f.size.height += delta
+        window.contentMinSize.height = opening ? 492 : 336
+        window.setFrame(f, display: true, animate: false)
+    }
+    @objc func openSettings() {
         timer?.invalidate(); timer = nil; wantsAutoStart = false
-        migration.present(from: window) { [weak self] in
+        setup.present(from: window) { [weak self] in
             guard let self = self, self.process == nil, !self.attached else { return }
             self.loadCatalog(autoStart: false)
         }
@@ -122,10 +177,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let value = try? JSONDecoder().decode(Catalog.self, from: data)
             DispatchQueue.main.async {
                 guard let v = value, !v.profiles.isEmpty else {
-                    self.fail(missingPython ? "需要 Python 3.9 或更新版本。请点「Git 换机安装…」查看安装入口。" : "请点「Git 换机安装…」检查本机依赖，并在 Clash Verge 中导入订阅。")
+                    self.fail(missingPython ? "需要 Python 3.9 或更新版本。请点「环境设置…」查看安装入口。" : "请点「环境设置…」检查本机依赖，并在 Clash Verge 中导入订阅。")
                     return
                 }
-                self.catalog = v; self.profiles.removeAllItems()
+                self.catalog = v; self.phase.stringValue = "待启动"; self.phase.textColor = .secondaryLabelColor; self.profiles.removeAllItems()
                 for row in v.profiles {
                     let repeated = v.profiles.filter { $0.label == row.label }.count > 1
                     let title = row.label + (repeated ? " · " + String(row.id.suffix(4)) : "") + "（\(row.nodes.count) 个节点）"
@@ -137,12 +192,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 if let ix = v.profiles.firstIndex(where: { $0.id == v.selected }) { self.profiles.selectItem(at: ix) }
                 self.populateNodes(useSaved: true)
-                self.direct.isEnabled = self.process == nil
+                self.controls(self.process == nil)
                 let selected = self.profiles.selectedItem?.representedObject as? String ?? ""
                 let countdown = autoStart && self.wantsAutoStart && v.autoVerify && v.success[selected] != nil
                 self.status.stringValue = countdown ? "5 秒后自动验证。要先登录或跳过检测，请点「直接启动 / 首次登录」。" : "可自动试节点，找到可用节点后启动。首次登录也可选「直接启动 / 首次登录」。"
                 self.note("自动选节点每轮最多试 8 个，最多做 3 次 CLI 验证，模型测试会使用少量额度。")
-                if countdown { self.timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in self?.begin() } }
+                if countdown { self.cancel.isHidden = false; self.timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in self?.begin() } }
             }
         }
     }
@@ -176,7 +231,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let node = live?.node { currentLabel.stringValue = "当前节点　" + node }
         switchButton.isHidden = !inSession
         start.isHidden = inSession; direct.isHidden = inSession
-        login.isHidden = inSession; refresh.isHidden = inSession; cancel.isHidden = inSession
+        login.isHidden = inSession; refresh.isHidden = inSession; cancel.isHidden = inSession || enabled && timer == nil
         let selected = nodes.selectedItem?.representedObject as? String
         switchButton.isEnabled = inSession && switchProcess == nil && selected != live?.node && live?.nodes.contains(where: { $0 != live?.node }) == true
         profiles.isEnabled = enabled; nodes.isEnabled = enabled || (inSession && switchProcess == nil)
@@ -185,6 +240,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         login.isEnabled = enabled; refresh.isEnabled = enabled; cancel.isEnabled = !attached
     }
     func enterLive(_ session: LiveSession) {
+        phase.stringValue = "会话运行中"; phase.textColor = .systemTeal
         live = session; attached = true
         timer?.invalidate(); timer = nil
         if let index = catalog?.profiles.firstIndex(where: { $0.id == session.profile }) {
@@ -227,13 +283,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.status.stringValue = u.message; self.note(u.message)
         }
     }
-    func fail(_ message: String) { status.stringValue = message; note(message); controls(true) }
+    func fail(_ message: String) { phase.stringValue = "需处理"; phase.textColor = .systemOrange; status.stringValue = message; note(message); controls(true) }
     @objc func begin() { launch(verify: true) }
     @objc func beginDirect() { launch(verify: false) }
     func launch(verify: Bool) {
         timer?.invalidate(); timer = nil
         guard process == nil, let profile = profiles.selectedItem?.representedObject as? String else { return }
         let node = nodes.selectedItem?.representedObject as? String ?? ""
+        phase.stringValue = verify ? "正在验证" : "正在启动"; phase.textColor = .controlAccentColor
         output.string = ""; attached = false; finalEvent = false; controls(false)
         status.stringValue = verify ? "正在验证代理…" : "正在通过所选节点启动…"
         let prior = (try? JSONEncoder().encode(triedNodes)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
@@ -274,8 +331,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "attached": if let session = u.live { enterLive(session) }
         case "ready": attached = true; controls(false)
         case "done": finalEvent = true; closing = true
-        case "retry": triedNodes = u.tried ?? []; finalEvent = true
-        case "error": triedNodes = []; finalEvent = true
+        case "retry": phase.stringValue = "可继续尝试"; triedNodes = u.tried ?? []; finalEvent = true
+        case "error": phase.stringValue = "需处理"; phase.textColor = .systemOrange; triedNodes = []; finalEvent = true
         default: break
         }
     }
@@ -319,7 +376,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--install-from-git" {
     do {
         let target = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
-        let installed = try Migration(home: target).install()
+        let installed = try Setup(home: target).install()
         print("启动器已安装在 " + installed.path)
         exit(0)
     } catch {

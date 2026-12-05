@@ -2,12 +2,12 @@ import AppKit
 import Foundation
 import Darwin
 
-private struct MigrationError: LocalizedError {
+private struct SetupError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
 }
 
-struct Migration {
+struct Setup {
     let app: URL
     let home: URL
     private let files = FileManager.default
@@ -29,7 +29,7 @@ struct Migration {
     private func verify(_ bundle: URL) throws {
         guard Bundle(url: bundle)?.bundleIdentifier == "local.antigravity.network-launcher",
               run("/usr/bin/codesign", ["--verify", "--strict", "--deep", "--all-architectures", bundle.path]) else {
-            throw MigrationError("启动器签名校验失败。请检查应用是否完整，并从 Git 仓库重新运行安装。")
+            throw SetupError("启动器签名校验失败。请检查应用是否完整，并从 Git 仓库重新运行安装。")
         }
     }
     private func availableApp(_ name: String, id: String) -> URL? {
@@ -46,7 +46,7 @@ struct Migration {
         let link = try? files.destinationOfSymbolicLink(atPath: shortcut.path)
         if files.fileExists(atPath: shortcut.path) || link != nil {
             guard link != nil && shortcut.resolvingSymlinksInPath().path == dest.resolvingSymlinksInPath().path else {
-                throw MigrationError("桌面已有同名项目。请先将它移开，再创建启动器快捷方式。")
+                throw SetupError("桌面已有同名项目。请先将它移开，再创建启动器快捷方式。")
             }
         }
         if dest.path != app.path {
@@ -67,17 +67,17 @@ struct Migration {
                 try verify(stage)
                 if hasExisting {
                     guard (try? files.destinationOfSymbolicLink(atPath: dest.path)) == nil else {
-                        throw MigrationError("安装位置是符号链接，请检查实际应用位置。")
+                        throw SetupError("安装位置是符号链接，请检查实际应用位置。")
                     }
                     let backups = home.appendingPathComponent("Library/Application Support/Antigravity Launcher/Backups")
                     try files.createDirectory(at: backups, withIntermediateDirectories: true)
                     let backup = backups.appendingPathComponent("启动器-" + UUID().uuidString + ".zip")
                     guard run("/usr/bin/ditto", ["-c", "-k", "--keepParent", dest.path, backup.path]),
                           run("/usr/bin/unzip", ["-tq", backup.path]) else {
-                        throw MigrationError("旧版备份未完成，请检查可用空间后重试。")
+                        throw SetupError("旧版备份未完成，请检查可用空间后重试。")
                     }
                     guard renamex_np(stage.path, dest.path, UInt32(RENAME_SWAP)) == 0 else {
-                        throw MigrationError("无法替换已安装的启动器，请检查个人应用程序目录权限。")
+                        throw SetupError("无法替换已安装的启动器，请检查个人应用程序目录权限。")
                     }
                     print("旧版备份在 " + backup.path)
                 } else {
@@ -95,8 +95,8 @@ struct Migration {
     func present(from window: NSWindow, finished: @escaping () -> Void) {
         guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "Git 换机安装"
-        alert.informativeText = "点击「复制安装命令」，在新 Mac 的终端中粘贴运行，即可克隆仓库并安装。以下是这台 Mac 的依赖状态。"
+        alert.messageText = "环境设置"
+        alert.informativeText = "检查启动所需的软件和订阅。官方 CLI 用于模型验证。"
         let stack = NSStackView()
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 5
         func row(_ title: String, _ ok: Bool, _ action: String, _ url: URL?) {
@@ -126,15 +126,10 @@ struct Migration {
         stack.frame.size = NSSize(width: max(360, stack.fittingSize.width), height: stack.fittingSize.height)
         alert.accessoryView = stack
         alert.addButton(withTitle: "完成")
-        alert.addButton(withTitle: "复制安装命令")
         alert.addButton(withTitle: "重新检查")
         alert.beginSheetModal(for: window) { response in
             switch response {
             case .alertSecondButtonReturn:
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString("git clone https://github.com/CaiChengWang/antigravity-launcher.git && cd antigravity-launcher && ./install.sh", forType: .string)
-                finished()
-            case .alertThirdButtonReturn:
                 DispatchQueue.main.async { self.present(from: window, finished: finished) }
             default: finished()
             }

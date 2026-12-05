@@ -1,5 +1,4 @@
 import contextlib
-import fcntl
 import json
 import os
 import plistlib
@@ -20,12 +19,22 @@ from urllib.parse import quote
 
 import yaml
 
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    import win_system
+else:
+    import fcntl
+
 
 HOME = Path.home()
 VERGE = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
 STATE = HOME / "Library/Application Support/Antigravity Launcher"
 RES = Path(__file__).resolve().parent
+if WINDOWS:
+    VERGE = Path(os.environ["APPDATA"]) / "io.github.clash-verge-rev.clash-verge-rev"
+    STATE = Path(os.environ["LOCALAPPDATA"]) / "Antigravity Network Launcher" / "state"
 PREFS = STATE / "preferences.json"
+event_listener = None
 APP_ID = "com.google.antigravity"
 GROUP = "Antigravity"
 AUTO = ""
@@ -65,6 +74,9 @@ class TryNext(Exception):
 
 
 def event(kind, message, **fields):
+    if event_listener is not None:
+        event_listener(dict(kind=kind, message=message, **fields))
+        return
     # A closed UI must not tear down a healthy client session.
     with contextlib.suppress(BrokenPipeError):
         print(json.dumps(dict(kind=kind, message=message, **fields), ensure_ascii=False), flush=True)
@@ -82,19 +94,20 @@ def secure_json(path, data):
 
 def preferences():
     try:
-        return json.loads(PREFS.read_text())
+        return json.loads(PREFS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
-def read_profiles():
-    index = yaml.safe_load((VERGE / "profiles.yaml").read_bytes())
+def read_profiles(directory=None):
+    directory = directory or VERGE
+    index = yaml.safe_load((directory / "profiles.yaml").read_bytes())
     result = {}
     for item in index["items"]:
         if item.get("type") not in ("local", "remote") or not item.get("file"):
             continue
-        path = (VERGE / "profiles" / item["file"]).resolve()
-        if path.parent != (VERGE / "profiles").resolve() or not path.is_file():
+        path = (directory / "profiles" / item["file"]).resolve()
+        if path.parent != (directory / "profiles").resolve() or not path.is_file():
             continue
         raw = yaml.safe_load(path.read_bytes()) or {}
         nodes = [n["name"] for n in (raw.get("proxies") or []) if isinstance(n, dict)
@@ -137,6 +150,8 @@ def installed(name, bundle):
 
 
 def run(cmd, **kwargs):
+    if WINDOWS:
+        kwargs.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
     if kwargs.get("text"):
         kwargs.setdefault("errors", "replace")
     return subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, **kwargs)
@@ -150,8 +165,11 @@ def desktop_pids(app):
 
 def direct_names():
     # The VPN also publishes public search suffixes. Do not bypass Google's agent endpoints.
-    dns = run(["/usr/sbin/scutil", "--dns"], text=True).stdout
-    domains = set(re.findall(r"(?m)^\s*(?:search domain\[\d+\]|domain)\s*:\s*([a-zA-Z0-9.-]+)\s*$", dns))
+    if WINDOWS:
+        domains = win_system.dns_suffixes()
+    else:
+        dns = run(["/usr/sbin/scutil", "--dns"], text=True).stdout
+        domains = set(re.findall(r"(?m)^\s*(?:search domain\[\d+\]|domain)\s*:\s*([a-zA-Z0-9.-]+)\s*$", dns))
     return sorted(d for d in domains if "." in d and not d.endswith(".arpa")
                   and not any(h == d or h.endswith("." + d) or d.endswith("." + h) for h in PROXY_DOMAINS))
 
@@ -169,7 +187,7 @@ def no_proxy_env(port):
     return env
 
 
-def make_config(folder, profile, port):
+def make_config(folder, profile, port, controller=None):
     rules = ["DOMAIN-SUFFIX," + host + "," + GROUP for host in PROXY_DOMAINS]
     rules.append("MATCH,DIRECT")
     cfg = {
@@ -180,6 +198,9 @@ def make_config(folder, profile, port):
         "proxy-providers": {"imported": {"type": "file", "path": str(profile), "health-check": {"enable": False}}},
         "proxy-groups": [{"name": GROUP, "type": "select", "use": ["imported"]}], "rules": rules,
     }
+    if controller:
+        del cfg["external-controller-unix"]
+        cfg.update(controller)
     secure_json(folder / "config.yaml", cfg)
 
 
@@ -205,6 +226,8 @@ def core_guard(folder, core, provider_dir):
 
 
 def api(folder, path, payload=None, *, method=None, timeout=2):
+    if WINDOWS:
+        return win_system.api(folder, path, payload, method, timeout)
     cmd = ["/usr/bin/curl", "-qfsS", "--noproxy", "*", "--unix-socket", str(folder / "api.sock"),
            "--max-time", str(timeout)]
     if method is not None:
@@ -259,10 +282,7 @@ def select_node(folder, node):
     # Reused HTTP/2 connections belong to the previous node in this private instance.
     if group.get("now") != node:
         api(folder, path, {"name": node})
-        r = run(["/usr/bin/curl", "-qfsS", "--noproxy", "*", "--unix-socket", str(folder / "api.sock"),
-                 "--max-time", "2", "-X", "DELETE", "http://localhost/connections"])
-        if r.returncode:
-            raise Stop("无法清理专用实例的旧连接")
+        api(folder, "/connections", method="DELETE")
     if api(folder, path).get("now") != node:
         raise Stop("节点切换未生效")
 
@@ -306,70 +326,75 @@ def switch_live(session_id, previous, choice):
     if not found or found[1]["id"] != session_id:
         raise Stop("原会话已退出或专用代理已改变，请重新打开启动器。")
     folder, info = found
-    path = "/proxies/" + quote(GROUP, safe="")
     with (folder / "switch.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Stop("另一个窗口正在切换节点，请稍后再试。")
-        current = api(folder, path)["now"]
-        if current != previous:
-            event("liveStatus", f"当前节点已变为 {current}，请重新选择。", node=current)
-            return
-        if choice == current:
-            event("liveStatus", f"当前已在使用 {current}。", node=current)
-            return
-        nodes = info["nodes"]
-        if choice and choice not in nodes:
-            raise Stop("所选节点已从当前订阅移除。")
-        start = nodes.index(current) + 1 if current in nodes else 0
-        options = [choice] if choice else [n for n in nodes[start:] + nodes[:start] if n != current][:MAX_NODES]
-        if not options:
-            raise Stop("当前订阅没有其他候选节点。")
-        for i, target in enumerate(options, 1):
-            event("progress", f"测试 {i}/{len(options)} · {target}")
+        switch_node(folder, info, previous, choice, lambda: info["pid"] in desktop_pids(installed("Antigravity.app", APP_ID)))
+
+
+def switch_node(folder, info, previous, choice, is_running):
+    path = "/proxies/" + quote(GROUP, safe="")
+    current = api(folder, path)["now"]
+    if current != previous:
+        event("liveStatus", f"当前节点已变为 {current}，请重新选择。", node=current)
+        return
+    if choice == current:
+        event("liveStatus", f"当前已在使用 {current}。", node=current)
+        return
+    nodes = info["nodes"]
+    if choice and choice not in nodes:
+        raise Stop("所选节点已从当前订阅移除。")
+    start = nodes.index(current) + 1 if current in nodes else 0
+    options = [choice] if choice else [n for n in nodes[start:] + nodes[:start] if n != current][:MAX_NODES]
+    if not options:
+        raise Stop("当前订阅没有其他候选节点。")
+    for i, target in enumerate(options, 1):
+        event("progress", f"测试 {i}/{len(options)} · {target}")
+        try:
+            delay = api(folder, "/providers/proxies/imported/" + quote(target, safe="") +
+                        "/healthcheck?timeout=6500&url=https%3A%2F%2Fwww.google.com%2Fgenerate_204", timeout=8)
+            if isinstance(delay.get("delay"), int) and delay["delay"] >= 0:
+                break
+        except OSError:
+            pass
+        event("progress", f"{target} 未通过 Google 连通性测试。")
+    else:
+        raise Stop(f"候选节点均未通过测试，继续使用 {current}。")
+    if not is_running():
+        raise Stop("桌面会话已结束。")
+    try:
+        api(folder, path, {"name": target})
+    except OSError:
+        pass  # A timed-out PUT can still take effect. Read the authoritative selection.
+    try:
+        active = api(folder, path)["now"]
+    except OSError:
+        raise Stop("专用代理暂时没有响应，当前节点尚未确认。请稍后再点「切换节点」。")
+    if active != target:
+        event("liveStatus", f"切换未生效，当前节点为 {active}。", node=active)
+        return
+    try:
+        def old_ids():
+            return {c["id"] for c in api(folder, "/connections").get("connections") or []
+                    if GROUP in (c.get("chains") or []) and current in c["chains"] and c.get("id")}
+        for cid in old_ids():
             try:
-                delay = api(folder, "/providers/proxies/imported/" + quote(target, safe="") +
-                            "/healthcheck?timeout=6500&url=https%3A%2F%2Fwww.google.com%2Fgenerate_204", timeout=8)
-                if isinstance(delay.get("delay"), int) and delay["delay"] >= 0:
-                    break
+                api(folder, "/connections/" + quote(cid, safe=""), method="DELETE")
             except OSError:
-                pass
-            event("progress", f"{target} 未通过 Google 连通性测试。")
-        else:
-            raise Stop(f"候选节点均未通过测试，继续使用 {current}。")
-        if info["pid"] not in desktop_pids(installed("Antigravity.app", APP_ID)):
-            raise Stop("桌面会话已结束。")
-        try:
-            api(folder, path, {"name": target})
-        except OSError:
-            pass  # A timed-out PUT can still take effect. Read the authoritative selection.
-        try:
-            active = api(folder, path)["now"]
-        except OSError:
-            raise Stop("专用代理暂时没有响应，当前节点尚未确认。请稍后再点「切换节点」。")
-        if active != target:
-            event("liveStatus", f"切换未生效，当前节点为 {active}。", node=active)
-            return
-        try:
-            def old_ids():
-                return {c["id"] for c in api(folder, "/connections").get("connections") or []
-                        if GROUP in (c.get("chains") or []) and current in c["chains"] and c.get("id")}
-            for cid in old_ids():
-                try:
-                    api(folder, "/connections/" + quote(cid, safe=""), method="DELETE")
-                except OSError:
-                    pass  # A connection may have closed between the snapshot and DELETE.
-            remaining = bool(old_ids())
-        except (OSError, ValueError):
-            remaining = True
-        message = f"已切换到 {target}。" + ("部分旧连接可能仍在使用，请重试卡住的请求。" if remaining
-                                        else "可回到 Antigravity 重试卡住的请求。")
-        event("switched", message, node=target)
+                pass  # A connection may have closed between the snapshot and DELETE.
+        remaining = bool(old_ids())
+    except (OSError, ValueError):
+        remaining = True
+    message = f"已切换到 {target}。" + ("部分旧连接可能仍在使用，请重试卡住的请求。" if remaining
+                                    else "可回到 Antigravity 重试卡住的请求。")
+    event("switched", message, node=target)
 
 
 def curl(port, url, body=False):
-    cmd = ["/usr/bin/curl", "-qLsS", "--noproxy", "", "--proxy", "http://127.0.0.1:" + str(port),
+    exe = str(Path(os.environ["SystemRoot"]) / "System32/curl.exe") if WINDOWS else "/usr/bin/curl"
+    cmd = [exe, "-qLsS", "--noproxy", "", "--proxy", "http://127.0.0.1:" + str(port),
            "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "16",
            "--max-filesize", "2097152", "-w", "\n%{http_code}"]
     if not body:
@@ -438,6 +463,8 @@ def classify(text):
 
 
 def cli_output(cmd, env, cwd, timeout):
+    if WINDOWS:
+        return win_system.cli_output(cmd, env, cwd, timeout)
     proc = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -457,8 +484,8 @@ def cli_output(cmd, env, cwd, timeout):
     return proc.returncode, clean(stdout), clean(stderr)
 
 
-def cli_check(folder, port):
-    exe = HOME / ".local/bin/agy"
+def cli_check(folder, port, exe=None):
+    exe = exe or (HOME / ".local/bin/agy")
     if not exe.is_file():
         raise Stop("找不到已安装的官方 CLI（~/.local/bin/agy）")
     cwd = folder / "empty-workspace"
@@ -479,7 +506,7 @@ def cli_check(folder, port):
         if isinstance(result, LoginRequired) or (code != 0 and result is not None):
             raise result
     event("progress", "正在请求官方 CLI 回复 AGY_OK，消耗少量模型额度。")
-    cmd = [str(exe), "-p", PROMPT, "--model", MODEL, "--disable-slash-commands",
+    cmd = [str(exe), "-p", PROMPT, *([] if WINDOWS else ["--model", MODEL]), "--disable-slash-commands",
            "--print-timeout", "45s", "--output-format", "json", "--log-file", str(folder / "probe.log")]
     try:
         code, output, diagnostic = cli_output(cmd, env, cwd, 65)
@@ -526,7 +553,7 @@ def launch_desktop(port, app):
         raise Stop("macOS 无法打开 Antigravity")
 
 
-def probe_candidates(profile, primary, priority, folder, port, skipped=()):
+def probe_candidates(profile, primary, priority, folder, port, skipped=(), cli=None, check_cancel=None):
     declared = next((g for g in profile["fallback_groups"] if primary[0] in g), [])
     neighbor = [n for n in declared if n in profile["nodes"] and n != primary[0]][:1]
     options = list(dict.fromkeys(priority + primary[:1] + neighbor + primary))
@@ -538,6 +565,8 @@ def probe_candidates(profile, primary, priority, folder, port, skipped=()):
     probes = 0
     deadline = time.monotonic() + ROUND_SECONDS
     for idx, node in enumerate(batch, 1):
+        if check_cancel:
+            check_cancel()
         if time.monotonic() >= deadline:
             break
         tried.add(node)
@@ -547,7 +576,9 @@ def probe_candidates(profile, primary, priority, folder, port, skipped=()):
             country = network_check(port)
             event("progress", "Google 条款页（未登录）地区：" + country)
             probes += 1
-            cli_check(folder, port)
+            if check_cancel:
+                check_cancel()
+            cli_check(folder, port, cli)
             event("progress", "官方 CLI 已回复 AGY_OK")
             return node, True
         except LoginRequired:
