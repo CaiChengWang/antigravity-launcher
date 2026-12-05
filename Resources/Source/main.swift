@@ -68,7 +68,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         switchButton.isHidden = true; currentLabel.isHidden = true; cancel.isHidden = true
         start.isEnabled = false; direct.isEnabled = false
         switchButton.action = #selector(switchNode)
-        switchButton.toolTip = "先测新节点的 Google 连通性，再切换。生成中的回复可能中断。"
+        switchButton.toolTip = "用官方 CLI 验证候选节点后切换，会使用少量模型额度。切换可能中断生成中的回复。"
         settings.action = #selector(openSettings); details.action = #selector(toggleDetails)
         refresh.title = "刷新"; refresh.toolTip = "重新读取 Clash Verge 已导入的订阅"
         let labels = ["订阅", "节点"].map { NSTextField(labelWithString: $0) }
@@ -216,7 +216,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func selectionChanged() {
         if let session = live {
-            status.stringValue = "当前使用 " + session.node + "。切换可能中断正在生成的回复。"
+            status.stringValue = "当前使用 " + session.node + "。切换前会验证模型并使用少量额度。"
             controls(false)
             return
         }
@@ -252,7 +252,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             nodes.addItem(withTitle: n); nodes.lastItem?.representedObject = n
         }
         nodes.selectItem(at: 0)
-        let message = "当前使用 " + session.node + "。切换可能中断正在生成的回复。"
+        let message = "当前使用 " + session.node + "。切换前会验证模型并使用少量额度。"
         status.stringValue = message; note(message); controls(false)
         if process == nil && externalExitObserver == nil {
             let nc = NSWorkspace.shared.notificationCenter

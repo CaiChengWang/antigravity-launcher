@@ -16,7 +16,7 @@
 - [Antigravity](https://antigravity.google/download)
 - [Clash Verge](https://github.com/clash-verge-rev/clash-verge-rev/releases/latest)（需在里面导入至少一个可用订阅）
 - Python 3.9 及以上（仅 macOS 及 Windows 源码安装需要；Windows 直接下载 `.exe` 可免装）
-- **可选**：[官方 Antigravity CLI](https://antigravity.google/docs/cli/getting-started)（用于自动启动时的模型验证；不安装也可使用「直接启动」）
+- **可选**：[官方 Antigravity CLI](https://antigravity.google/docs/cli/getting-started)（用于验证启动和会话中切换节点；不安装也可使用「直接启动」）
 
 > 启动器内置 **「环境设置…」**，可一键检查以上依赖并打开官方下载页；Windows 下还支持手动指定程序和订阅目录。
 
@@ -68,7 +68,7 @@ cd antigravity-launcher
 ### 3. 对话卡住时切换节点
 
 - 保持 Antigravity 运行，再次打开启动器。
-- 选择其他节点或 **「自动尝试其他节点」**，点击 **「切换节点」**。
+- 选择其他节点或 **「自动尝试其他节点」**，点击 **「切换节点」**。当前会话会继续使用原节点。启动器在独立代理中检查候选节点的网络、地区和模型回复，每轮最多 3 次模型测试，会使用少量额度。只有官方 CLI 回复 `AGY_OK` 且观察到候选节点的模型服务连接后，才会切换。
 - 切换成功后回到 Antigravity 重试请求即可（切换会断开旧连接，可能中断正在生成的回复）。
 
 ## 更新

@@ -180,7 +180,7 @@ class Window:
     def selection_changed(self):
         self.skipped = []
         if self.node:
-            self.status.set(f"当前节点　{self.node}。切换可能中断正在生成的回复。")
+            self.status.set(f"当前节点　{self.node}。切换前会验证模型并使用少量额度。")
         self.controls()
 
     def controls(self):
@@ -265,6 +265,7 @@ class Window:
             if k == "attached":
                 self.node = e["node"]
                 self.phase.set("会话运行中")
+                self.say(f"当前使用 {self.node}。切换前会验证模型并使用少量额度。")
                 self.skipped = []
                 self.nodes_box["values"] = ["自动尝试其他节点"] + self.profiles[
                     self.uids[self.profiles_box.current()]

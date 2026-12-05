@@ -1,7 +1,7 @@
 name: Windows launcher
 on:
   push:
-    paths: ['windows/**', 'Resources/launcher.py', 'Resources/yaml/**', 'install.cmd', 'tests/windows_smoke.py', '.github/workflows/windows.yml']
+    paths: ['windows/**', 'Resources/launcher.py', 'Resources/yaml/**', 'install.cmd', 'tests/windows_smoke.py', 'tests/test_switch.py', '.github/workflows/windows.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,7 +29,10 @@ jobs:
           $exe = (Get-ChildItem $dir -Filter '*.exe' -Recurse | Select-Object -First 1).FullName
           "AGY_TEST_CORE=$exe" >> $env:GITHUB_ENV
       - name: Test Windows GUI, desktop launch and live proxy
-        run: python -X utf8 tests/windows_smoke.py
+        run: |
+          python -X utf8 tests/test_switch.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 tests/windows_smoke.py
       - name: Check clone installer and shortcut
         run: .\install.cmd --no-open
       - name: Build standalone launcher

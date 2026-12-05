@@ -185,7 +185,14 @@ class Session:
                         cwd=app.parent,
                         env=env,
                     )
-                    self.live = dict(folder=folder, node=node, nodes=profile["preferred"], app=app)
+                    self.live = dict(
+                        folder=folder,
+                        node=node,
+                        nodes=profile["preferred"],
+                        app=app,
+                        profile_path=profile["path"],
+                        core=tools["core"],
+                    )
                 for _ in range(60):
                     if win.desktop_processes(app):
                         break
@@ -230,7 +237,13 @@ class Session:
                 raise core.Stop("桌面会话已结束。")
             try:
                 core.switch_node(
-                    live["folder"], live, previous, target, lambda: bool(win.desktop_processes(live["app"]))
+                    live["folder"],
+                    live,
+                    previous,
+                    target,
+                    lambda: bool(win.desktop_processes(live["app"])),
+                    lambda: isolated(live["profile_path"], live["core"]),
+                    paths()["cli"],
                 )
             finally:
                 # Keep the local observation consistent even if the reply after a successful PUT was lost.

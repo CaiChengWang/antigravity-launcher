@@ -43,9 +43,10 @@ MAX_CLI_PROBES = 3
 ROUND_SECONDS = 90
 PROMPT = "Output exactly these six ASCII characters: AGY_OK"
 MODEL = "gemini-4-hydrogen-medium"
-API_HOSTS = {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "generativelanguage.googleapis.com"}
+API_HOSTS = {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com",
+             "generativelanguage.googleapis.com", "aicode-pa.googleapis.com", "sandbox-cloudcode-pa.googleapis.com",
+             "cloudcode-pa.sandbox.googleapis.com"}
 PROXY_DOMAINS = tuple(sorted(API_HOSTS)) + (
-    "aicode-pa.googleapis.com", "sandbox-cloudcode-pa.googleapis.com", "cloudcode-pa.sandbox.googleapis.com",
     "oauth2.googleapis.com", "www.googleapis.com", "play.googleapis.com", "people.googleapis.com",
     "gstatic.com", "googleusercontent.com", "antigravity.google",
     "antigravity.google.com", "accounts.google.com", "oauth.google.com", "policies.google.com",
@@ -331,10 +332,12 @@ def switch_live(session_id, previous, choice):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Stop("另一个窗口正在切换节点，请稍后再试。")
-        switch_node(folder, info, previous, choice, lambda: info["pid"] in desktop_pids(installed("Antigravity.app", APP_ID)))
+        switch_node(folder, info, previous, choice,
+                    lambda: info["pid"] in desktop_pids(installed("Antigravity.app", APP_ID)),
+                    lambda: isolated(profiles[info["profile"]]["path"]), HOME / ".local/bin/agy")
 
 
-def switch_node(folder, info, previous, choice, is_running):
+def switch_node(folder, info, previous, choice, is_running, open_probe, cli):
     path = "/proxies/" + quote(GROUP, safe="")
     current = api(folder, path)["now"]
     if current != previous:
@@ -350,20 +353,35 @@ def switch_node(folder, info, previous, choice, is_running):
     options = [choice] if choice else [n for n in nodes[start:] + nodes[:start] if n != current][:MAX_NODES]
     if not options:
         raise Stop("当前订阅没有其他候选节点。")
-    for i, target in enumerate(options, 1):
-        event("progress", f"测试 {i}/{len(options)} · {target}")
+    if not cli or not cli.is_file():
+        raise Stop(f"验证切换需要官方 Antigravity CLI。请先安装或配置 CLI，继续使用 {current}。")
+
+    def check_session():
+        if not is_running():
+            raise Stop("桌面会话已结束。")
+
+    check_session()
+    event("progress", f"当前仍使用 {current}。正在独立验证候选节点，每轮最多发送 {MAX_CLI_PROBES} 次模型测试。")
+    try:
+        with open_probe() as probe:
+            probe_folder, port = probe[:2]
+            target, _ = probe_nodes(options, probe_folder, port, (), cli, check_session, switching=True)
+    except (Stop, OSError) as exc:
+        check_session()
+        reason = str(exc) if isinstance(exc, Stop) else "无法连接测试代理。"
         try:
-            delay = api(folder, "/providers/proxies/imported/" + quote(target, safe="") +
-                        "/healthcheck?timeout=6500&url=https%3A%2F%2Fwww.google.com%2Fgenerate_204", timeout=8)
-            if isinstance(delay.get("delay"), int) and delay["delay"] >= 0:
-                break
+            active = api(folder, path)["now"]
         except OSError:
-            pass
-        event("progress", f"{target} 未通过 Google 连通性测试。")
-    else:
-        raise Stop(f"候选节点均未通过测试，继续使用 {current}。")
-    if not is_running():
-        raise Stop("桌面会话已结束。")
+            raise Stop(f"{reason} 未提交切换，暂时无法读取会话当前节点。") from exc
+        if active != current:
+            event("liveStatus", f"{reason} 未提交切换，当前节点为 {active}。", node=active)
+            return
+        raise Stop(f"{reason} 保留当前节点 {current}。") from exc
+    check_session()
+    active = api(folder, path)["now"]
+    if active != current:
+        event("liveStatus", f"验证期间会话节点已变为 {active}，请重新选择。", node=active)
+        return
     try:
         api(folder, path, {"name": target})
     except OSError:
@@ -387,7 +405,7 @@ def switch_node(folder, info, previous, choice, is_running):
         remaining = bool(old_ids())
     except (OSError, ValueError):
         remaining = True
-    message = f"已切换到 {target}。" + ("部分旧连接可能仍在使用，请重试卡住的请求。" if remaining
+    message = f"已切换到 {target}（模型已回复 AGY_OK）。" + ("部分旧连接可能仍在使用，请重试卡住的请求。" if remaining
                                     else "可回到 Antigravity 重试卡住的请求。")
     event("switched", message, node=target)
 
@@ -484,7 +502,35 @@ def cli_output(cmd, env, cwd, timeout):
     return proc.returncode, clean(stdout), clean(stderr)
 
 
-def cli_check(folder, port, exe=None):
+@contextlib.contextmanager
+def observe_model_route(folder, node):
+    """Observe only the candidate proxy while the inference command is running."""
+    def transfers():
+        rows = api(folder, "/connections", timeout=1).get("connections") or []
+        return {c["id"]: c.get("upload", 0) + c.get("download", 0) for c in rows
+                if c.get("metadata", {}).get("host") in API_HOSTS and node in (c.get("chains") or [])}
+
+    before = transfers()
+    seen, done = threading.Event(), threading.Event()
+    def watch():
+        while not done.is_set():
+            try:
+                if any(cid not in before or count > before[cid] for cid, count in transfers().items()):
+                    seen.set()
+                    return
+            except (OSError, ValueError):
+                pass
+            done.wait(0.15)
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield seen
+    finally:
+        done.set()
+        watcher.join()
+
+
+def cli_check(folder, port, exe=None, route_node=None):
     exe = exe or (HOME / ".local/bin/agy")
     if not exe.is_file():
         raise Stop("找不到已安装的官方 CLI（~/.local/bin/agy）")
@@ -509,7 +555,8 @@ def cli_check(folder, port, exe=None):
     cmd = [str(exe), "-p", PROMPT, *([] if WINDOWS else ["--model", MODEL]), "--disable-slash-commands",
            "--print-timeout", "45s", "--output-format", "json", "--log-file", str(folder / "probe.log")]
     try:
-        code, output, diagnostic = cli_output(cmd, env, cwd, 65)
+        with (observe_model_route(folder, route_node) if route_node else contextlib.nullcontext()) as route:
+            code, output, diagnostic = cli_output(cmd, env, cwd, 65)
     except subprocess.TimeoutExpired:
         raise TryNext("模型请求在 65 秒内没有完成，登录状态未知。")
     try:
@@ -518,6 +565,8 @@ def cli_check(folder, port, exe=None):
         reply = {}
     if code == 0 and isinstance(reply, dict) and str(reply.get("status", "")).lower() == "success":
         if str(reply.get("response", "")).strip() == "AGY_OK":
+            if route is not None and not route.is_set():
+                raise TryNext("CLI 已回复，但未观察到候选节点上的模型服务连接")
             return
         raise Stop("官方 CLI 的回复与测试要求不符，模型验证未通过。")
     raise classify(output + "\n" + diagnostic) or Stop("官方 CLI 未返回可判定的结果。首次使用可点「直接启动 / 首次登录」。")
@@ -557,6 +606,10 @@ def probe_candidates(profile, primary, priority, folder, port, skipped=(), cli=N
     declared = next((g for g in profile["fallback_groups"] if primary[0] in g), [])
     neighbor = [n for n in declared if n in profile["nodes"] and n != primary[0]][:1]
     options = list(dict.fromkeys(priority + primary[:1] + neighbor + primary))
+    return probe_nodes(options, folder, port, skipped, cli, check_cancel)
+
+
+def probe_nodes(options, folder, port, skipped, cli, check_cancel, *, switching=False):
     tried = set(skipped).intersection(options)
     pending = [n for n in options if n not in tried]
     if not pending:
@@ -578,16 +631,21 @@ def probe_candidates(profile, primary, priority, folder, port, skipped=(), cli=N
             probes += 1
             if check_cancel:
                 check_cancel()
-            cli_check(folder, port, cli)
-            event("progress", "官方 CLI 已回复 AGY_OK")
+            cli_check(folder, port, cli, route_node=node if switching else None)
+            event("progress", f"{node}：官方 CLI 已回复 AGY_OK。" +
+                  ("已观察到该节点的模型服务连接。" if switching else ""))
             return node, True
         except LoginRequired:
+            if switching:
+                raise Stop("官方 CLI 需要登录，模型验证未完成。")
             event("progress", "官方 CLI 需要登录，模型验证待完成。正在通过当前节点打开桌面客户端。")
             return node, False
         except TryNext as why:
             event("progress", f"{node} 未通过：{why}")
             if probes >= MAX_CLI_PROBES:
                 break
+    if switching:
+        raise Stop(f"本轮已试 {len(tried)} 个候选节点，均未完成模型验证。可另选节点重试。")
     if len(tried) < len(options):
         raise MoreNodes([n for n in options if n in tried], len(options) - len(tried))
     raise Stop(f"已试完此订阅的 {len(options)} 个候选节点，均未通过。可更换订阅或重新尝试。")

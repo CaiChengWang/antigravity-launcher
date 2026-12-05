@@ -163,7 +163,10 @@ class Fixture {
                 }
             )
         )
-        core.secure_json(core.PREFS, {"paths": {"app": str(exe), "core": os.environ["AGY_TEST_CORE"]}})
+        core.secure_json(
+            core.PREFS,
+            {"paths": {"app": str(exe), "core": os.environ["AGY_TEST_CORE"], "cli": sys.executable}},
+        )
         uid, profiles = core.read_profiles()
         sess = Session()
         events = queue.Queue()
@@ -218,15 +221,35 @@ class Fixture {
             local_src = local.sock.getsockname()[1]
             api = core.api
 
-            def controller(folder, path, *a, **kw):
-                if "/healthcheck?" in path:
-                    path = path.replace(
-                        "https%3A%2F%2Fwww.google.com%2Fgenerate_204", "http%3A%2F%2Fwww.google.com%2Fprobe"
-                    )
-                return api(folder, path, *a, **kw)
+            def test_network(probe_port):
+                self.assertNotEqual(probe_port, port)
+                self.assertEqual(api(runtime, "/proxies/" + core.GROUP)["now"], "A")
+                with contextlib.closing(
+                    http.client.HTTPConnection("127.0.0.1", probe_port, timeout=4)
+                ) as test:
+                    self.assertEqual(get(test, "http://www.google.com/probe"), b"B")
+                return "Test"
 
-            with patch.object(core, "api", controller):
-                sess.switch("A", "B")
+            def test_cli(command, env, cwd, timeout):
+                self.assertEqual(api(runtime, "/proxies/" + core.GROUP)["now"], "A")
+                if command[1] == "models":
+                    return 0, "[]", ""
+                probe_port = int(env["HTTPS_PROXY"].rsplit(":", 1)[1])
+                with contextlib.closing(
+                    http.client.HTTPConnection("127.0.0.1", probe_port, timeout=4)
+                ) as test:
+                    test.set_tunnel("cloudcode-pa.googleapis.com", 443)
+                    self.assertEqual(get(test, "/probe"), b"B")
+                    time.sleep(0.8)
+                return 0, json.dumps({"status": "success", "response": "AGY_OK"}), ""
+
+            with patch.object(core, "network_check", test_network):
+                with patch.object(core, "cli_output", return_value=(1, "", "quota exceeded")):
+                    with self.assertRaisesRegex(core.Stop, "额度"):
+                        sess.switch("A", "B")
+                self.assertEqual(api(runtime, "/proxies/" + core.GROUP)["now"], "A")
+                with patch.object(core, "cli_output", test_cli):
+                    sess.switch("A", "B")
             self.assertEqual(api(runtime, "/proxies/" + core.GROUP)["now"], "B")
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=4)) as fresh:
                 self.assertEqual(get(fresh, "http://www.google.com/probe"), b"B")
