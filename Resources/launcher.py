@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import yaml
+from failover import ModelFailures
 
 WINDOWS = sys.platform == "win32"
 if WINDOWS:
@@ -66,7 +67,11 @@ class MoreNodes(Stop):
         self.tried = tried
 
 
-class LoginRequired(Stop):
+class AccountStop(Stop):
+    """The operator must resolve an account or CLI prerequisite."""
+
+
+class LoginRequired(AccountStop):
     """The official CLI explicitly requested a sign-in."""
 
 
@@ -321,7 +326,7 @@ def find_live(profiles):
     return None
 
 
-def switch_live(session_id, previous, choice):
+def switch_live(session_id, previous, choice, monitor=None):
     _, profiles = read_profiles()
     found = find_live(profiles)
     if not found or found[1]["id"] != session_id:
@@ -334,10 +339,10 @@ def switch_live(session_id, previous, choice):
             raise Stop("另一个窗口正在切换节点，请稍后再试。")
         switch_node(folder, info, previous, choice,
                     lambda: info["pid"] in desktop_pids(installed("Antigravity.app", APP_ID)),
-                    lambda: isolated(profiles[info["profile"]]["path"]), HOME / ".local/bin/agy")
+                    lambda: isolated(profiles[info["profile"]]["path"]), HOME / ".local/bin/agy", monitor)
 
 
-def switch_node(folder, info, previous, choice, is_running, open_probe, cli):
+def switch_node(folder, info, previous, choice, is_running, open_probe, cli, monitor=None):
     path = "/proxies/" + quote(GROUP, safe="")
     current = api(folder, path)["now"]
     if current != previous:
@@ -350,13 +355,18 @@ def switch_node(folder, info, previous, choice, is_running, open_probe, cli):
     if choice and choice not in nodes:
         raise Stop("所选节点已从当前订阅移除。")
     start = nodes.index(current) + 1 if current in nodes else 0
-    options = [choice] if choice else [n for n in nodes[start:] + nodes[:start] if n != current][:MAX_NODES]
+    options = [choice] if choice else [n for n in nodes[start:] + nodes[:start] if n != current]
+    if monitor:
+        options = monitor.remaining(options)
+    options = options[:MAX_NODES]
     if not options:
         raise Stop("当前订阅没有其他候选节点。")
     if not cli or not cli.is_file():
-        raise Stop(f"验证切换需要官方 Antigravity CLI。请先安装或配置 CLI，继续使用 {current}。")
+        raise AccountStop(f"验证切换需要官方 Antigravity CLI。请先安装或配置 CLI，继续使用 {current}。")
 
     def check_session():
+        if monitor:
+            monitor.check_enabled()
         if not is_running():
             raise Stop("桌面会话已结束。")
 
@@ -365,7 +375,8 @@ def switch_node(folder, info, previous, choice, is_running, open_probe, cli):
     try:
         with open_probe() as probe:
             probe_folder, port = probe[:2]
-            target, _ = probe_nodes(options, probe_folder, port, (), cli, check_session, switching=True)
+            target, _ = probe_nodes(options, probe_folder, port, (), cli, check_session, switching=True,
+                                    on_attempt=monitor.tried.add if monitor else None)
     except (Stop, OSError) as exc:
         check_session()
         reason = str(exc) if isinstance(exc, Stop) else "无法连接测试代理。"
@@ -376,7 +387,10 @@ def switch_node(folder, info, previous, choice, is_running, open_probe, cli):
         if active != current:
             event("liveStatus", f"{reason} 未提交切换，当前节点为 {active}。", node=active)
             return
-        raise Stop(f"{reason} 保留当前节点 {current}。") from exc
+        error_type = AccountStop if isinstance(exc, AccountStop) else Stop
+        raise error_type(f"{reason} 保留当前节点 {current}。") from exc
+    if monitor:
+        monitor.before_commit()
     check_session()
     active = api(folder, path)["now"]
     if active != current:
@@ -408,6 +422,151 @@ def switch_node(folder, info, previous, choice, is_running, open_probe, cli):
     message = f"已切换到 {target}（模型已回复 AGY_OK）。" + ("部分旧连接可能仍在使用，请重试卡住的请求。" if remaining
                                     else "可回到 Antigravity 重试卡住的请求。")
     event("switched", message, node=target)
+
+
+def monitor_setting():
+    # Atomic replacement changes the generation even for a rapid off/on toggle.
+    path = STATE / "auto-switch.json"
+    try:
+        with path.open("rb") as f:
+            return json.load(f) is True, os.fstat(f.fileno()).st_mtime_ns
+    except FileNotFoundError:
+        return True, 0
+    except (OSError, ValueError):
+        return False, -1
+
+
+class AutoSwitch:
+    def __init__(self, port, root=None, owner_alive=None):
+        self.port = port
+        self.owner_alive = owner_alive
+        self.feed = ModelFailures(root or HOME / ".gemini/antigravity/brain")
+        self.context = None
+        self.next_poll = self.cooldown = 0
+        self.tried = set()
+
+    def remaining(self, options):
+        if all(node in self.tried for node in options):
+            self.tried.clear()
+        return [node for node in options if node not in self.tried]
+
+    def check_enabled(self):
+        if self.owner_alive and not self.owner_alive():
+            raise Stop("启动器已退出，本次验证已取消。")
+        if monitor_setting() != self.context[1]:
+            raise Stop("自动切换设置已改变，本次验证已取消。")
+
+    def connected(self):
+        for url in ("https://www.google.com/generate_204", "https://www.gstatic.com/generate_204"):
+            try:
+                if curl(self.port, url)[0] == "204":
+                    return True
+            except TryNext:
+                pass
+        return False
+
+    def before_commit(self):
+        self.check_enabled()
+        blocked, _ = self.feed.poll()
+        if blocked:
+            raise AccountStop("检测到登录、账号或额度限制。")
+        if self.trigger is not None:
+            if self.feed.failures.get(self.trigger) is not self.trigger_streak:
+                raise Stop("原对话已恢复或已开始新的请求。")
+        elif self.connected():
+            raise Stop("原节点的网络连接已恢复。")
+
+    def tick(self, node, switch):
+        now = time.monotonic()
+        if now < self.next_poll:
+            return
+        self.next_poll = now + 5
+        setting = monitor_setting()
+        context = (node, setting)
+        if self.context != context:
+            # A setting change explicitly re-arms monitoring; node changes keep the cooldown.
+            if self.context is None or setting != self.context[1]:
+                self.cooldown = 0
+            self.context = context
+            self.paused = False
+            self.net_failures = 0
+            self.next_net = now + 60
+            self.tried.clear()
+            self.feed.reset()
+        if not setting[0] or self.paused:
+            return
+        try:
+            blocked, self.trigger = self.feed.poll()
+            if blocked:
+                raise AccountStop("桌面报告登录、账号或额度限制。")
+            if now < self.cooldown:
+                return
+            self.trigger_streak = self.feed.failures.get(self.trigger)
+            if self.trigger is None:
+                if now < self.next_net:
+                    return
+                self.next_net = now + 60
+                self.net_failures = 0 if self.connected() else self.net_failures + 1
+                if self.net_failures < 2:
+                    return
+            self.check_enabled()
+            cause = "同一对话连续两次模型连接失败" if self.trigger else "连续两次网络检测失败"
+            event("autoStart", cause + "，正在验证备用节点。")
+            try:
+                switch(node, self)
+            finally:
+                self.cooldown = time.monotonic() + 300
+                self.feed.reset()
+                self.net_failures = 0
+                event("autoEnd", "")
+        except AccountStop as exc:
+            self.paused = True
+            event("monitorPaused", f"{exc} 自动切换已暂停，处理后可关闭再开启。")
+        except (Stop, OSError, ValueError) as exc:
+            event("monitor", str(exc) if isinstance(exc, Stop) else "自动检测暂时无法读取代理状态。")
+
+
+def watch_live(session_id):
+    _, profiles = read_profiles()
+    found = find_live(profiles)
+    if not found or found[1]["id"] != session_id:
+        raise Stop("桌面会话已结束。")
+    folder, info = found
+    owner = os.getppid()
+    def owner_alive():
+        return os.getppid() == owner
+    monitor = AutoSwitch(json.loads((folder / "config.yaml").read_bytes())["mixed-port"], owner_alive=owner_alive)
+    with (folder / "monitor.lock").open("a") as lock:
+        # If another window is watching, wait without probing and take over when it exits.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            event("monitor", "已有启动器窗口在检测此会话。")
+            while owner_alive() and folder.exists():
+                time.sleep(5)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    continue
+            else:
+                return
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        event("monitor", "故障检测已开启。" if monitor_setting()[0] else "自动切换已关闭。")
+        unavailable = False
+        app = installed("Antigravity.app", APP_ID)
+        while owner_alive() and folder.exists() and info["pid"] in desktop_pids(app):
+            try:
+                node = api(folder, "/proxies/" + quote(GROUP, safe=""))["now"]
+                if unavailable:
+                    event("monitor", "已重新连接专用代理。")
+                    unavailable = False
+                monitor.tick(node, lambda prev, guard: switch_live(session_id, prev, "", guard))
+            except (OSError, ValueError, KeyError):
+                if not unavailable:
+                    event("monitor", "无法连接专用代理控制接口，正在重试。")
+                    unavailable = True
+            time.sleep(5)
 
 
 def curl(port, url, body=False):
@@ -464,9 +623,9 @@ def network_check(port):
 def classify(text):
     s = text.lower()
     if re.search(r"quota|resource.?exhausted|rate.?limit|http 429|billing|credit balance", s):
-        return Stop("官方 CLI 报告模型额度、限流或计费限制。已停止更换节点。")
+        return AccountStop("官方 CLI 报告模型额度、限流或计费限制。已停止更换节点。")
     if re.search(r"account.*(?:ineligible|not eligible|suspend|disable)|not eligible for (?:antigravity|gemini code assist)|validation.required|verify your|age verification", s):
-        return Stop("Google 要求账号资格或身份验证。已停止更换节点。")
+        return AccountStop("Google 要求账号资格或身份验证。已停止更换节点。")
     if re.search(r"user location is not supported|location.not.eligible|detected location|unsupported.location", s):
         return TryNext("模型服务拒绝此出口的地区")
     if re.search(r"\bunauthenticated\b|authentication (?:is )?(?:required|expired)|not (?:authenticated|logged in|signed in)|"
@@ -609,7 +768,7 @@ def probe_candidates(profile, primary, priority, folder, port, skipped=(), cli=N
     return probe_nodes(options, folder, port, skipped, cli, check_cancel)
 
 
-def probe_nodes(options, folder, port, skipped, cli, check_cancel, *, switching=False):
+def probe_nodes(options, folder, port, skipped, cli, check_cancel, *, switching=False, on_attempt=None):
     tried = set(skipped).intersection(options)
     pending = [n for n in options if n not in tried]
     if not pending:
@@ -623,6 +782,8 @@ def probe_nodes(options, folder, port, skipped, cli, check_cancel, *, switching=
         if time.monotonic() >= deadline:
             break
         tried.add(node)
+        if on_attempt:
+            on_attempt(node)
         event("progress", f"尝试节点 {idx}/{len(batch)} · {node}")
         try:
             select_node(folder, node)
@@ -637,7 +798,7 @@ def probe_nodes(options, folder, port, skipped, cli, check_cancel, *, switching=
             return node, True
         except LoginRequired:
             if switching:
-                raise Stop("官方 CLI 需要登录，模型验证未完成。")
+                raise LoginRequired("官方 CLI 需要登录，模型验证未完成。")
             event("progress", "官方 CLI 需要登录，模型验证待完成。正在通过当前节点打开桌面客户端。")
             return node, False
         except TryNext as why:
@@ -755,6 +916,9 @@ def main():
         print(json.dumps(dict(live=session[1] if session else None, profiles=rows, active=active, selected=prefs.get("profile") or active,
                               choice=prefs.get("choice", ""), success=prefs.get("success", {}),
                               autoVerify=bool(prefs.get("auto_verify"))), ensure_ascii=False))
+        return
+    if action == "watch":
+        watch_live(sys.argv[2])
         return
     if action == "switch":
         switch_live(*sys.argv[2:5])

@@ -202,6 +202,7 @@ class Session:
                 core.event("attached", f"已通过 {node} 启动。首次使用请在桌面登录。", node=node)
                 prefs.update(profile=uid, choice=node if choice else "", auto_verify=False)
                 core.secure_json(core.PREFS, prefs)
+                monitor = core.AutoSwitch(port)
                 while win.desktop_processes(app):
                     if proc.poll() is not None:
                         raise core.Stop("专用代理已退出。请保存工作并退出 Antigravity 后重试。")
@@ -222,6 +223,7 @@ class Session:
                                     core.event(
                                         "ready", f"模型已回复，桌面后台已通过 {node} 连接。", node=node
                                     )
+                    monitor.tick(self.live["node"], lambda prev, guard: self.switch(prev, "", guard))
                     time.sleep(1)
                 desktop.poll()
         finally:
@@ -230,7 +232,7 @@ class Session:
             win.thread_state.check_cancel = None
         core.event("done", "Antigravity 已退出，专用代理已清理。")
 
-    def switch(self, previous, target):
+    def switch(self, previous, target, monitor=None):
         with self.lock:
             live = self.live
             if not live:
@@ -244,6 +246,7 @@ class Session:
                     lambda: bool(win.desktop_processes(live["app"])),
                     lambda: isolated(live["profile_path"], live["core"]),
                     paths()["cli"],
+                    monitor,
                 )
             finally:
                 # Keep the local observation consistent even if the reply after a successful PUT was lost.

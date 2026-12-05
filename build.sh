@@ -13,7 +13,7 @@ mkdir -p "$app/Contents/MacOS" "$resources/Source" "$resources/yaml"
 /usr/bin/install -m 644 Info.plist "$app/Contents/Info.plist"
 /usr/bin/install -m 644 Resources/Source/*.swift "$resources/Source/"
 /usr/bin/install -m 644 Resources/yaml/*.py Resources/yaml/LICENSE "$resources/yaml/"
-/usr/bin/install -m 644 Resources/launcher.py Resources/icon.icns "$resources/"
+/usr/bin/install -m 644 Resources/launcher.py Resources/failover.py Resources/icon.icns "$resources/"
 /usr/bin/install -m 755 Resources/run-backend "Resources/CLI 登录.command" "$resources/"
 
 arch="$(/usr/bin/uname -m)"

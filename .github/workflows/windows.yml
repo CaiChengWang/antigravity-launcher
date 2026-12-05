@@ -1,7 +1,7 @@
 name: Windows launcher
 on:
   push:
-    paths: ['windows/**', 'Resources/launcher.py', 'Resources/yaml/**', 'install.cmd', 'tests/windows_smoke.py', 'tests/test_switch.py', '.github/workflows/windows.yml']
+    paths: ['windows/**', 'Resources/launcher.py', 'Resources/failover.py', 'Resources/yaml/**', 'install.cmd', 'tests/windows_smoke.py', 'tests/test_switch.py', 'tests/test_failover.py', '.github/workflows/windows.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,6 +30,8 @@ jobs:
           "AGY_TEST_CORE=$exe" >> $env:GITHUB_ENV
       - name: Test Windows GUI, desktop launch and live proxy
         run: |
+          python -X utf8 tests/test_failover.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -X utf8 tests/test_switch.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -X utf8 tests/windows_smoke.py

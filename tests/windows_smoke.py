@@ -1,6 +1,7 @@
 """Runs on Windows with loopback-only fixtures and a pinned real Mihomo executable."""
 
 import contextlib
+from datetime import datetime, timezone
 import http.client
 import http.server
 import json
@@ -85,6 +86,7 @@ class WindowsTests(unittest.TestCase):
         temp = self.stack.enter_context(tempfile.TemporaryDirectory())
         self.folder = Path(temp)
         for key, value in [
+            ("HOME", self.folder),
             ("STATE", self.folder),
             ("PREFS", self.folder / "prefs.json"),
             ("VERGE", self.folder / "verge"),
@@ -179,6 +181,14 @@ class Fixture {
             except Exception as err:
                 errors.append(err)
 
+        armed = threading.Event()
+        tick = core.AutoSwitch.tick
+
+        def observe_tick(monitor, *args):
+            tick(monitor, *args)
+            armed.set()
+
+        self.stack.enter_context(patch.object(core.AutoSwitch, "tick", observe_tick))
         t = threading.Thread(target=worker)
         t.start()
 
@@ -249,7 +259,32 @@ class Fixture {
                         sess.switch("A", "B")
                 self.assertEqual(api(runtime, "/proxies/" + core.GROUP)["now"], "A")
                 with patch.object(core, "cli_output", test_cli):
-                    sess.switch("A", "B")
+                    self.assertTrue(armed.wait(8))
+                    transcript = (
+                        self.folder
+                        / ".gemini/antigravity/brain/test/.system_generated/logs/transcript_full.jsonl"
+                    )
+                    transcript.parent.mkdir(parents=True)
+                    with transcript.open("w", encoding="utf-8") as f:
+                        for step in (1, 2):
+                            f.write(
+                                json.dumps(
+                                    dict(
+                                        type="ERROR_MESSAGE",
+                                        source="SYSTEM",
+                                        step_index=step,
+                                        created_at=datetime.now(timezone.utc).isoformat(),
+                                        error="API error: streamGenerateContent: EOF",
+                                    )
+                                )
+                                + "\n"
+                            )
+                    until(lambda: info["node"] == "B", 20)
+                kinds = []
+                while not events.empty():
+                    kinds.append(events.get_nowait()["kind"])
+                self.assertIn("autoStart", kinds)
+                self.assertIn("switched", kinds)
             self.assertEqual(api(runtime, "/proxies/" + core.GROUP)["now"], "B")
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=4)) as fresh:
                 self.assertEqual(get(fresh, "http://www.google.com/probe"), b"B")

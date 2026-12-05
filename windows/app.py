@@ -34,6 +34,7 @@ class Window:
         self.session = None
         self.node = None
         self.switching = False
+        self.auto_busy = False
         self.skipped = []
         self.status = tk.StringVar(value="正在读取 Clash Verge 订阅…")
         self.phase = tk.StringVar(value="待启动")
@@ -103,6 +104,10 @@ class Window:
         tools.grid(sticky="ew", pady=(9, 0))
         self.details = ttk.Button(tools, text="显示诊断记录", command=self.toggle_log)
         self.details.pack(side="left")
+        self.auto_enabled = tk.BooleanVar(value=core.monitor_setting()[0])
+        ttk.Checkbutton(
+            tools, text="故障时自动切换", variable=self.auto_enabled, command=self.toggle_auto
+        ).pack(side="left", padx=6)
         self.setup_btn = ttk.Button(tools, text="环境设置…", command=self.setup)
         self.setup_btn.pack(side="right")
         self.login_btn = ttk.Button(tools, text="登录官方 CLI…", command=lambda: self.launch("login"))
@@ -186,7 +191,7 @@ class Window:
     def controls(self):
         busy = self.session is not None
         self.profiles_box.configure(state="disabled" if busy or not self.uids else "readonly")
-        can_pick = bool(self.uids) and (not busy or self.node and not self.switching)
+        can_pick = bool(self.uids) and (not busy or self.node and not self.switching and not self.auto_busy)
         self.nodes_box.configure(state="readonly" if can_pick else "disabled")
         self.refresh_btn.configure(state="disabled" if busy else "normal")
         self.primary.configure(
@@ -248,6 +253,20 @@ class Window:
 
         threading.Thread(target=run, daemon=True).start()
 
+    def toggle_auto(self):
+        try:
+            core.secure_json(core.STATE / "auto-switch.json", self.auto_enabled.get())
+            if self.node and not self.auto_busy:
+                self.phase.set("会话运行中")
+            self.say(
+                "自动检测已开启，验证备用节点会使用少量模型额度。"
+                if self.auto_enabled.get()
+                else "自动切换已关闭。"
+            )
+        except OSError:
+            self.auto_enabled.set(core.monitor_setting()[0])
+            self.say("无法保存自动切换设置。")
+
     def cancel_work(self):
         if self.session and not self.node:
             self.session.cancel()
@@ -265,7 +284,8 @@ class Window:
             if k == "attached":
                 self.node = e["node"]
                 self.phase.set("会话运行中")
-                self.say(f"当前使用 {self.node}。切换前会验证模型并使用少量额度。")
+                mode = "已开启" if self.auto_enabled.get() else "已关闭"
+                self.say(f"当前使用 {self.node}。自动切换{mode}，验证备用节点会使用少量额度。")
                 self.skipped = []
                 self.nodes_box["values"] = ["自动尝试其他节点"] + self.profiles[
                     self.uids[self.profiles_box.current()]
@@ -274,6 +294,11 @@ class Window:
             elif k in ("liveStatus", "switched"):
                 self.node = e["node"]
                 self.nodes_box.current(0)
+            elif k in ("autoStart", "autoEnd"):
+                self.auto_busy = k == "autoStart"
+                self.phase.set("验证备用节点" if self.auto_busy else "会话运行中")
+            elif k == "monitorPaused":
+                self.phase.set("自动切换已暂停")
             elif k == "retry":
                 self.skipped = e["tried"]
                 self.phase.set("可继续尝试")
@@ -289,6 +314,7 @@ class Window:
                 was_live = self.node is not None
                 self.session = None
                 self.node = None
+                self.auto_busy = False
                 if was_live:
                     self.populate()
             self.controls()

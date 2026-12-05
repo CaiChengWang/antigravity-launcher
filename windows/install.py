@@ -38,7 +38,7 @@ def install(open_window):
         check=True,
     )
     files = [Path("windows") / n for n in ("app.py", "session.py", "win_system.py")]
-    files += [Path("Resources/launcher.py"), Path("Resources/yaml/LICENSE")]
+    files += [Path("Resources/launcher.py"), Path("Resources/failover.py"), Path("Resources/yaml/LICENSE")]
     files += sorted(p.relative_to(src) for p in (src / "Resources/yaml").glob("*.py"))
     digest = hashlib.sha256()
     for f in files:

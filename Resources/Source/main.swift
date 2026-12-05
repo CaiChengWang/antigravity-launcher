@@ -18,6 +18,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let login = NSButton(title: "登录官方 CLI…", target: nil, action: nil)
     let currentLabel = NSTextField(labelWithString: "")
     let switchButton = NSButton(title: "切换节点", target: nil, action: nil)
+    let autoSwitch = NSButton(checkboxWithTitle: "故障时自动切换", target: nil, action: nil)
+    let autoSetting = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Antigravity Launcher/auto-switch.json")
+    var watcher: Process?
+    var autoBusy = false
     let settings = NSButton(title: "环境设置…", target: nil, action: nil)
     let refresh = NSButton(title: "刷新订阅", target: nil, action: nil)
     let status = NSTextField(wrappingLabelWithString: "")
@@ -89,7 +94,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         status.setContentCompressionResistancePriority(.required, for: .vertical)
         currentLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         let actions = line([currentLabel, spacer(), cancel, direct, start, switchButton])
-        let utilities = line([details, spacer(), login, settings])
+        autoSwitch.state = autoEnabled ? .on : .off
+        autoSwitch.target = self; autoSwitch.action = #selector(toggleAuto)
+        autoSwitch.controlSize = .small
+        autoSwitch.toolTip = "连续失败时验证备用节点，会消耗少量模型额度。"
+        let utilities = line([details, autoSwitch, spacer(), login, settings])
         for b in [details, login, settings] { b.controlSize = .small }
         let divider = NSBox(); divider.boxType = .separator
         logScroll.hasVerticalScroller = true; logScroll.borderType = .bezelBorder
@@ -132,6 +141,45 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    var autoEnabled: Bool {
+        guard FileManager.default.fileExists(atPath: autoSetting.path) else { return true }
+        guard let data = try? Data(contentsOf: autoSetting) else { return false }
+        return (try? JSONDecoder().decode(Bool.self, from: data)) == true
+    }
+    @objc func toggleAuto() {
+        do {
+            try FileManager.default.createDirectory(at: autoSetting.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(autoSwitch.state == .on).write(to: autoSetting, options: .atomic)
+            if live != nil && !autoBusy { phase.stringValue = "会话运行中" }
+            status.stringValue = autoSwitch.state == .on ? "自动检测已开启，验证备用节点会使用少量模型额度。" : "自动切换已关闭。"
+        } catch {
+            autoSwitch.state = autoEnabled ? .on : .off
+            status.stringValue = "无法保存自动切换设置。"
+        }
+        note(status.stringValue)
+    }
+    func startWatcher(_ session: LiveSession) {
+        guard watcher == nil else { return }
+        let p = newProcess(["watch", session.id]); let pipe = Pipe(); p.standardOutput = pipe
+        do { try p.run() } catch { note("无法启动自动检测，请重新打开启动器。"); return }
+        watcher = p
+        readUpdates(p, pipe) { [weak self] _ in
+            guard let self = self, self.watcher === p else { return }
+            self.watcher = nil; self.autoBusy = false
+            self.controls(self.live == nil && self.process == nil)
+            if p.terminationStatus != 0 && self.live?.id == session.id {
+                self.note("自动检测已结束，可重新打开启动器。")
+            }
+        } receive: { [weak self] u in
+            guard let self = self, self.live?.id == session.id else { return }
+            if u.kind == "autoStart" { self.autoBusy = true; self.phase.stringValue = "验证备用节点" }
+            if u.kind == "autoEnd" { self.autoBusy = false; self.phase.stringValue = "会话运行中" }
+            if u.kind == "monitorPaused" { self.phase.stringValue = "自动切换已暂停" }
+            if let node = u.node { self.live?.node = node; self.nodes.selectItem(at: 0) }
+            if !u.message.isEmpty { self.note(u.message); self.status.stringValue = u.message }
+            self.controls(false)
+        }
+    }
     @objc func toggleDetails() {
         let opening = logScroll.isHidden
         logScroll.isHidden = !opening
@@ -233,7 +281,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         start.isHidden = inSession; direct.isHidden = inSession
         login.isHidden = inSession; refresh.isHidden = inSession; cancel.isHidden = inSession || enabled && timer == nil
         let selected = nodes.selectedItem?.representedObject as? String
-        switchButton.isEnabled = inSession && switchProcess == nil && selected != live?.node && live?.nodes.contains(where: { $0 != live?.node }) == true
+        switchButton.isEnabled = inSession && !autoBusy && switchProcess == nil && selected != live?.node && live?.nodes.contains(where: { $0 != live?.node }) == true
         profiles.isEnabled = enabled; nodes.isEnabled = enabled || (inSession && switchProcess == nil)
         start.isEnabled = enabled && catalog != nil
         direct.isEnabled = start.isEnabled
@@ -254,6 +302,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         nodes.selectItem(at: 0)
         let message = "当前使用 " + session.node + "。切换前会验证模型并使用少量额度。"
         status.stringValue = message; note(message); controls(false)
+        startWatcher(session)
         if process == nil && externalExitObserver == nil {
             let nc = NSWorkspace.shared.notificationCenter
             externalExitObserver = nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
@@ -299,6 +348,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do { try p.run() } catch { process = nil; fail("检测进程未能启动。"); return }
         readUpdates(p, pipe) { [weak self] _ in
             guard let self = self else { return }
+            if self.watcher?.isRunning == true { self.watcher?.terminate() }
+            self.watcher = nil; self.autoBusy = false
             self.process = nil; self.attached = false; self.live = nil; self.controls(true)
             if self.closing { NSApp.terminate(nil); return }
             if !self.finalEvent { self.fail("检测已中止，专用代理已释放。") }
@@ -368,6 +419,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         timer?.invalidate()
         if let p = process, p.isRunning { closing = true; p.terminate(); return .terminateCancel }
+        if watcher?.isRunning == true { watcher?.terminate() }
         return .terminateNow
     }
 }
