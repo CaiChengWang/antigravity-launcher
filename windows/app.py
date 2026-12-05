@@ -361,6 +361,11 @@ def main():
     from ctypes import wintypes
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    if getattr(sys, "frozen", False):
+        # External programs must resolve their own DLLs, independent of the frozen launcher.
+        kernel.SetDllDirectoryW.argtypes = [wintypes.LPCWSTR]
+        if not kernel.SetDllDirectoryW(None):
+            raise ctypes.WinError(ctypes.get_last_error())
     kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
     kernel.CreateMutexW.restype = wintypes.HANDLE
     handle = kernel.CreateMutexW(None, False, r"Local\AntigravityNetworkLauncher")

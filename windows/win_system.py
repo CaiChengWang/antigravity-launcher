@@ -140,23 +140,26 @@ def cli_output(cmd, env, cwd, timeout):
 
 
 def desktop_processes(exe):
-    wanted = os.path.normcase(str(exe.resolve()))
-    return [
-        p
-        for p in psutil.process_iter(["name", "exe"], ad_value=None)
-        if (p.info["name"] or "").lower() == exe.name.lower()
-        and os.path.normcase(p.info["exe"] or "") == wanted
-    ]
+    # A process may report the long path while the installation uses an 8.3 alias.
+    found = []
+    for proc in psutil.process_iter(["name", "exe"], ad_value=None):
+        image = proc.info["exe"]
+        if image and (proc.info["name"] or "").casefold() == exe.name.casefold():
+            with contextlib.suppress(OSError):
+                if os.path.samefile(image, exe):
+                    found.append(proc)
+    return found
 
 
 def backend_uses(folder, port, node, exe, core):
     sources = set()
+    install_dir = exe.parent.resolve()
     for p in psutil.process_iter(["name", "exe"], ad_value=None):
         if not (p.info["name"] or "").lower().startswith("language_server") or not p.info["exe"]:
             continue
-        if not Path(p.info["exe"]).is_relative_to(exe.parent):
-            continue
         with contextlib.suppress(psutil.Error, OSError):
+            if not Path(p.info["exe"]).resolve().is_relative_to(install_dir):
+                continue
             sources.update(
                 c.laddr.port
                 for c in p.net_connections(kind="tcp")

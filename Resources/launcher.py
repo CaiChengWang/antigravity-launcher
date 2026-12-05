@@ -398,7 +398,7 @@ def curl(port, url, body=False):
            "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "16",
            "--max-filesize", "2097152", "-w", "\n%{http_code}"]
     if not body:
-        cmd.extend(["-o", "/dev/null"])
+        cmd.extend(["-o", os.devnull])
     p = run(cmd + [url])
     if p.returncode:
         raise TryNext("网络连接失败或超时（curl %d）" % p.returncode)

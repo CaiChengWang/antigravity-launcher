@@ -125,7 +125,8 @@ using System.Threading;
 class Fixture {
     static void Main(string[] args) {
         File.WriteAllLines(Environment.GetEnvironmentVariable("AGY_FIXTURE_RECORD"),
-                           new string[] {Environment.GetEnvironmentVariable("HTTPS_PROXY"), String.Join(" ", args)});
+                           new string[] {Environment.GetEnvironmentVariable("HTTPS_PROXY"), String.Join(" ", args),
+                                         System.Diagnostics.Process.GetCurrentProcess().Id.ToString()});
         for(int i=0;i<900 && !File.Exists(Environment.GetEnvironmentVariable("AGY_FIXTURE_EXIT"));i++) Thread.Sleep(100);
     }
 }""")
@@ -174,20 +175,33 @@ class Fixture {
         t = threading.Thread(target=worker)
         t.start()
 
-        def live():
+        def attached():
             if errors:
                 raise errors[0]
-            return sess.live and record.exists() and record.stat().st_size
+            while not events.empty():
+                if events.get_nowait()["kind"] == "attached":
+                    return True
+            return False
 
         try:
-            until(live)
-            url, args = record.read_text().splitlines()
+            until(lambda: record.is_file() and record.stat().st_size)
+            url, args, pid_text = record.read_text().splitlines()
+            pid = int(pid_text)
+            try:
+                until(attached, 14)
+            except (AssertionError, core.Stop) as err:
+                fixture = win.psutil.Process(pid)
+                observed = fixture.exe()
+                self.fail(
+                    f"{err}; fixture={exe!s}, image={observed}, name={fixture.name()}, "
+                    f"samefile={os.path.samefile(exe, observed)}"
+                )
+            self.assertIn(pid, [proc.pid for proc in win.desktop_processes(exe)])
             port = int(url.split(":")[-1])
             self.assertIn("--proxy-server=" + url, args)
             self.assertIn("10.0.0.0/8", args)
             info = sess.live
             runtime = info["folder"]
-            pid = win.desktop_processes(exe)[0].pid
             with self.assertRaisesRegex(core.Stop, "已运行"):
                 Session().run(uid, profiles[uid], "A", "direct")
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
