@@ -377,7 +377,7 @@ if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--install-fr
     do {
         let target = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
         let installed = try Setup(home: target).install()
-        print("启动器已安装在 " + installed.path)
+        print("启动器已安装在 " + (installed.path as NSString).abbreviatingWithTildeInPath)
         exit(0)
     } catch {
         FileHandle.standardError.write(Data(("安装失败：" + error.localizedDescription + "\n").utf8))

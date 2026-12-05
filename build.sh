@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-output="$PWD/build"
+output="build"
 name="Antigravity 网络启动器.app"
 mkdir -p "$output"
 stage="$(mktemp -d "$output/.assemble.XXXXXXXX")"

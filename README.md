@@ -1,6 +1,6 @@
 # Antigravity 网络启动器
 
-为 macOS 和 Windows 上的 Google Antigravity 单独运行 Clash Verge 自带的 Mihomo。支持启动前检测节点、首次登录直接启动，以及在当前会话中切换节点。公司内网沿用系统路由。
+在 macOS 和 Windows 上，仅 Antigravity 使用专用代理，其他应用沿用原有网络设置。支持启动前自动检测节点、首次登录直接启动，以及在会话中切换节点。
 
 ## macOS 安装
 

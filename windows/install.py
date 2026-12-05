@@ -31,6 +31,7 @@ def install(open_window):
             "pip",
             "install",
             "--disable-pip-version-check",
+            "--quiet",
             "-r",
             str(src / "windows/requirements.txt"),
         ],
@@ -57,7 +58,7 @@ def install(open_window):
     exe = python.with_name("pythonw.exe")
     entry = version / "windows/app.py"
     env = dict(os.environ, AGY_INSTALL_PYTHON=str(exe), AGY_INSTALL_ENTRY=str(entry))
-    # The Desktop known folder may be redirected to OneDrive or an enterprise location.
+    # Use the Desktop known folder so redirected desktops also receive the shortcut.
     script = """
 $ErrorActionPreference='Stop'
 $desktop=[Environment]::GetFolderPath('DesktopDirectory')
@@ -76,7 +77,7 @@ $s.Save()
     )
     if open_window:
         subprocess.Popen([str(exe), str(entry)], cwd=version)
-    print("Installed: " + str(version))
+    print("Installed. Open Antigravity Network Launcher from the desktop.")
 
 
 if __name__ == "__main__":

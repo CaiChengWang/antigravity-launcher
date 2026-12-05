@@ -227,7 +227,7 @@ class Window:
         choice = self.nodes_box.get() if self.nodes_box.current() > 0 else ""
         self.session = Session()
         self.phase.set("正在验证" if mode == "verify" else "正在启动")
-        self.say("正在准备专用代理…")
+        self.say("正在为 Antigravity 启动专用代理。其他应用沿用原有网络设置。")
         self.controls()
         self.worker(
             self.session.run, (uid, self.profiles[uid], choice, mode, tuple(self.skipped)), "finished"

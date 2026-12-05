@@ -164,7 +164,7 @@ def desktop_pids(app):
 
 
 def direct_names():
-    # The VPN also publishes public search suffixes. Do not bypass Google's agent endpoints.
+    # Keep Antigravity endpoints on the dedicated proxy when filtering DNS suffixes.
     if WINDOWS:
         domains = win_system.dns_suffixes()
     else:
@@ -617,7 +617,7 @@ def check_and_start(uid, choice, verify=True, skipped=()):
                 os.kill(os.getpid(), signal.SIGTERM)
                 break
     threading.Thread(target=watch_owner, daemon=True).start()
-    event("progress", "正在启动独立 Mihomo，仅监听本机；内网和其他域名交给 macOS 路由。")
+    event("progress", "正在为 Antigravity 启动专用代理。其他应用沿用原有网络设置。")
     with isolated(profile["path"]) as (folder, port):
         cli_verified = False
         if verify:

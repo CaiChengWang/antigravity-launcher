@@ -79,7 +79,7 @@ struct Setup {
                     guard renamex_np(stage.path, dest.path, UInt32(RENAME_SWAP)) == 0 else {
                         throw SetupError("无法替换已安装的启动器，请检查个人应用程序目录权限。")
                     }
-                    print("旧版备份在 " + backup.path)
+                    print("旧版备份在 " + (backup.path as NSString).abbreviatingWithTildeInPath)
                 } else {
                     try files.moveItem(at: stage, to: dest)
                 }
