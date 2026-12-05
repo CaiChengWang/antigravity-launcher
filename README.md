@@ -1,10 +1,30 @@
 # Antigravity 网络启动器
 
-在 macOS 和 Windows 上，仅 Antigravity 使用专用代理，其他应用沿用原有网络设置。支持启动前自动检测节点、首次登录直接启动，以及在会话中切换节点。
+一个专为 Google Antigravity 设计的代理启动器（支持 macOS 和 Windows）。
 
-## macOS 安装
+它直接复用 Clash Verge 的订阅和 Mihomo 核心，**只为 Antigravity 单独开启本地代理**，不影响电脑上其他软件的网络设置，也不需要开启系统代理或 TUN 模式。
 
-在 macOS 13 或更新版本的 Mac 上打开终端，执行：
+## 主要功能
+
+- **独立代理，互不干扰**：仅 Antigravity 使用专用代理，其他应用沿用原有网络；退出 Antigravity 后自动关闭并清理代理。
+- **自动挑选可用节点**：启动前自动检测节点的 Google 连通性、地区和模型可用性，优先尝试上次成功的节点。
+- **支持直接启动**：跳过模型验证，直接用所选节点打开 Antigravity，适合首次登录。
+- **运行中随时切换节点**：对话卡住时无需重启客户端，在启动器中即可测试并热切换到其他节点。
+
+## 使用前准备
+
+- [Antigravity](https://antigravity.google/download)
+- [Clash Verge](https://github.com/clash-verge-rev/clash-verge-rev/releases/latest)（需在里面导入至少一个可用订阅）
+- Python 3.9 及以上（仅 macOS 及 Windows 源码安装需要；Windows 直接下载 `.exe` 可免装）
+- **可选**：[官方 Antigravity CLI](https://antigravity.google/docs/cli/getting-started)（用于自动启动时的模型验证；不安装也可使用「直接启动」）
+
+> 启动器内置 **「环境设置…」**，可一键检查以上依赖并打开官方下载页；Windows 下还支持手动指定程序和订阅目录。
+
+## 安装
+
+### macOS（macOS 13 及以上）
+
+打开终端，克隆仓库并运行安装脚本：
 
 ```bash
 git clone https://github.com/CaiChengWang/antigravity-launcher.git
@@ -12,25 +32,50 @@ cd antigravity-launcher
 ./install.sh
 ```
 
-已经克隆过仓库，直接在仓库目录运行 `./install.sh` 即可。首次使用 Git 或 Swift 时，macOS 可能提示安装 Apple Command Line Tools，也可运行 `xcode-select --install` 后再继续。
+- 无需 `sudo`，会自动安装到 `~/Applications`、创建桌面快捷方式并打开启动器。
+- 首次运行如提示缺少编译工具，先执行 `xcode-select --install`，完成后再运行 `./install.sh`。
+- 如只需安装、暂不自动打开窗口，可运行 `./install.sh --no-open`。
 
-脚本按本机芯片编译、签名并校验启动器，安装到 `~/Applications`、创建桌面快捷方式，并打开启动器。安装到当前用户目录即可，无需 sudo。窗口中可检查 Antigravity、Clash Verge、Python 3.9+ 和可选的官方 CLI，并打开对应的官方下载页面。在 Clash Verge 中导入订阅，然后从启动器选择「直接启动 / 首次登录」，在官方窗口自行登录。
+### Windows（Windows 10 / 11）
+
+- **方式一：直接下载运行（推荐）**  
+  前往 [Releases](https://github.com/CaiChengWang/antigravity-launcher/releases/latest) 下载 `Antigravity-Launcher-Windows-x64.exe`，双击即可使用，无需安装 Python 或 Git。
+- **方式二：源码安装（自动创建桌面快捷方式）**  
+  确认已安装 Python 3.9+（含 Tcl/Tk，官方安装包默认自带），克隆仓库后运行：
+
+  ```cmd
+  git clone https://github.com/CaiChengWang/antigravity-launcher.git
+  cd antigravity-launcher
+  install.cmd
+  ```
+
+  无需管理员权限，会自动配置运行环境、创建桌面快捷方式并打开启动器（仅安装不打开可加 `--no-open`）。
+
+## 使用方法
+
+### 1. 首次使用 / 登录
+
+1. 打开启动器（桌面快捷方式或下载的 `.exe`），确认已读取到 Clash Verge 订阅（刚导入订阅可点 **「刷新」**）。
+2. 选择订阅和节点，点击 **「直接启动 / 首次登录」**，在打开的 Antigravity 窗口中完成登录。
+3. 如希望后续使用自动模型检测，安装官方 CLI 后点击 **「登录官方 CLI…」** 完成一次登录即可。
+
+### 2. 日常启动
+
+- 先确保 Antigravity 已完全退出，然后打开启动器，点击 **「自动尝试节点并启动」**。
+- 启动器会依次检测节点并自动打开 Antigravity；若一轮未找到可用节点，可点击 **「继续尝试剩余节点」**。
+- 模型验证会发送极简测试请求，消耗少量额度；如不想验证，可随时点击 **「直接启动 / 首次登录」**。
+
+### 3. 对话卡住时切换节点
+
+- 保持 Antigravity 运行，再次打开启动器。
+- 选择其他节点或 **「自动尝试其他节点」**，点击 **「切换节点」**。
+- 切换成功后回到 Antigravity 重试请求即可（切换会断开旧连接，可能中断正在生成的回复）。
 
 ## 更新
 
-```bash
-git pull --ff-only
-./install.sh
-```
+- **Windows（独立 `.exe`）**：前往 [Releases](https://github.com/CaiChengWang/antigravity-launcher/releases/latest) 下载最新版替换即可。
+- **macOS / Windows 源码安装**：在仓库目录执行 `git pull --ff-only`，再重新运行 `./install.sh`（macOS，替换前会自动备份旧版）或 `install.cmd`（Windows）。
 
-替换已有启动器前会在 `~/Library/Application Support/Antigravity Launcher/Backups/` 保存旧版。只安装而暂时不打开窗口可运行 `./install.sh --no-open`。
+---
 
-## 日常使用
-
-- 「自动尝试节点并启动」会验证网络和模型，模型测试会消耗少量额度。
-- 会话卡住时再次打开启动器，选择同一订阅中的节点或「自动尝试其他节点」，再点「切换节点」。切换后可重试卡住的请求。
-- 「环境设置…」可以检查本机依赖。
-
-## 源码
-
-`Resources/Source/` 包含原生窗口和安装逻辑。`Resources/launcher.py` 管理代理、检测和会话切换。`./build.sh` 只生成 `build/Antigravity 网络启动器.app`。随包 PyYAML 的许可位于 `Resources/yaml/LICENSE`。
+<sub>随附 PyYAML 的开源许可位于 [`Resources/yaml/LICENSE`](Resources/yaml/LICENSE)。</sub>
