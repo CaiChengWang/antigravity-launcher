@@ -52,6 +52,10 @@ def web(name):
             self.end_headers()
             self.close_connection = False
 
+        def handle(self):
+            with contextlib.suppress(ConnectionResetError, BrokenPipeError):
+                super().handle()
+
         def log_message(self, *args):
             pass
 
@@ -234,7 +238,8 @@ class Fixture {
             stop.touch()
             t.join(20)
         self.assertFalse(t.is_alive())
-        self.assertFalse(errors, errors)
+        if errors:
+            raise errors[0]
         self.assertFalse(runtime.exists())
         with self.assertRaises(OSError), socket.create_connection(("127.0.0.1", port), timeout=1):
             pass

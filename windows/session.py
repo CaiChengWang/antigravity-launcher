@@ -57,8 +57,8 @@ def free_port():
 
 @contextlib.contextmanager
 def isolated(profile, binary):
-    with tempfile.TemporaryDirectory(prefix="agy-", dir=core.STATE) as tmp:
-        folder = Path(tmp)
+    folder = Path(tempfile.mkdtemp(prefix="agy-", dir=core.STATE))
+    try:
         port, controller = free_port(), free_port()
         while controller == port:
             controller = free_port()
@@ -96,6 +96,16 @@ def isolated(profile, binary):
             else:
                 raise core.Stop("专用代理启动超时，请重试。")
             yield folder, port, proc
+    finally:
+        # Windows can retain a file handle briefly after the core has exited.
+        for attempt in range(21):
+            try:
+                shutil.rmtree(folder)
+                break
+            except OSError as exc:
+                if exc.winerror not in (5, 32, 33) or attempt == 20:
+                    raise
+                time.sleep(0.2)
 
 
 class Session:
