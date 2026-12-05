@@ -1,0 +1,12 @@
+#!/bin/sh
+# Finder does not inherit the shell PATH. Try existing runtimes before Apple's developer-tools shim.
+for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /usr/bin/python3; do
+    [ -x "$py" ] || continue
+    if [ "$py" = /usr/bin/python3 ]; then
+        /usr/bin/xcode-select -p >/dev/null 2>&1 && /usr/bin/xcrun --find python3 >/dev/null 2>&1 || continue
+    fi
+    "$py" -IBS -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1 || continue
+    [ "${1-}" = --check ] && exit 0
+    exec "$py" -B -E -s -S "$(dirname "$0")/launcher.py" "$@"
+done
+exit 69
