@@ -15,35 +15,67 @@ import launcher as core
 import win_system as win
 
 
+def _first(prefs, key, *sources):
+    if prefs.get(key):
+        with contextlib.suppress(OSError):
+            chosen = Path(prefs[key])
+            if chosen.is_file():
+                return chosen
+    for source in sources:
+        for candidate in source():
+            if not candidate:
+                continue
+            with contextlib.suppress(OSError):
+                if candidate.is_file():
+                    return candidate
+    return None
+
+
 def paths():
     prefs = core.preferences().get("paths", {})
     local = Path(os.environ["LOCALAPPDATA"])
-    roots = [local / "Programs", Path(os.environ["ProgramFiles"]), local]
-
-    def first(key, candidates):
-        chosen = [Path(prefs[key])] if prefs.get(key) else []
-        return next((p for p in chosen + candidates if p.is_file()), None)
-
-    cli_path = shutil.which("agy.exe")
+    roots = [
+        local / "Programs",
+        *(Path(os.environ[k]) for k in ("ProgramFiles", "ProgramFiles(x86)") if os.environ.get(k)),
+        local,
+    ]
+    core_names = ("verge-mihomo.exe", "verge-mihomo-alpha.exe", "mihomo.exe")
     return {
-        "app": first(
+        "app": _first(
+            prefs,
             "app",
-            [r / n / "Antigravity.exe" for r in roots for n in ("Antigravity", "Google Antigravity")]
+            lambda: [r / n / "Antigravity.exe" for r in roots for n in ("Antigravity", "Google Antigravity")]
             + [r / "Google" / "Antigravity" / "Antigravity.exe" for r in roots],
+            lambda: (d / "Antigravity.exe" for d in win.installed_dirs(("antigravity",))),
+            lambda: (d / "Antigravity.exe" for d in win.running_dirs(("Antigravity.exe",))),
         ),
-        "core": first(
+        "core": _first(
+            prefs,
             "core",
-            [
+            lambda: [
                 r / n / exe
                 for r in roots
                 for n in ("Clash Verge", "Clash Verge Rev", "Clash.Verge")
-                for exe in ("verge-mihomo.exe", "mihomo.exe")
+                for exe in core_names
             ],
+            lambda: (d / exe for d in win.installed_dirs(("clash verge", "clash.verge")) for exe in core_names),
+            lambda: (
+                d / exe
+                for d in win.running_dirs(core_names + ("clash-verge.exe",))
+                for exe in core_names
+            ),
+            lambda: (Path(found) for exe in core_names if (found := shutil.which(exe))),
         ),
-        "cli": first(
+        "cli": _first(
+            prefs,
             "cli",
-            ([Path(cli_path)] if cli_path else [])
-            + [Path.home() / ".local/bin/agy.exe", local / "Antigravity" / "bin/agy.exe"],
+            lambda: ([Path(found)] if (found := shutil.which("agy.exe")) else []),
+            lambda: [
+                local / "agy" / "bin/agy.exe",
+                core.HOME / ".local/bin/agy.exe",
+                local / "Antigravity" / "bin/agy.exe",
+            ],
+            lambda: (d / "agy.exe" for d in win.env_path_dirs()),
         ),
         "profiles": Path(prefs.get("profiles") or core.VERGE),
     }

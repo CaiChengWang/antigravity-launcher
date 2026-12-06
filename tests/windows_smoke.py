@@ -21,7 +21,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / "Resources"), str(root / "windows")]
 import launcher as core
 import app as gui
-from session import Session
+from session import Session, paths
 import win_system as win
 
 
@@ -110,6 +110,81 @@ class WindowsTests(unittest.TestCase):
             self.assertEqual(str(ui.primary["state"]), "disabled")
         finally:
             root.destroy()
+
+    def test_paths_discovery(self):
+        self.assertEqual(win._reg_dir('"D:\\Clash Verge"', is_dir=True), Path(r"D:\Clash Verge"))
+        self.assertEqual(win._reg_dir(r"C:\Apps\Antigravity\Antigravity.exe,0"), Path(r"C:\Apps\Antigravity"))
+        self.assertEqual(
+            win._reg_dir(r'"D:\Clash Verge\uninstall.exe" /S'), Path(r"D:\Clash Verge")
+        )
+        self.assertIsNone(win._reg_dir("MsiExec.exe /X{1234}"))
+        self.assertIsNone(win._reg_dir(r"\\offline\share\Clash Verge", is_dir=True))
+
+        empty_local = self.folder / "local"
+        empty_pf = self.folder / "pf"
+        custom_app = self.folder / "custom-app"
+        custom_verge = self.folder / "custom-verge"
+        portable_verge = self.folder / "portable-verge"
+        custom_cli_dir = self.folder / "custom-cli"
+        for d in (empty_local, empty_pf, custom_app, custom_verge, portable_verge, custom_cli_dir):
+            d.mkdir(parents=True)
+        app_exe = custom_app / "Antigravity.exe"
+        app_exe.write_bytes(b"")
+        verge_core = custom_verge / "verge-mihomo.exe"
+        verge_core.write_bytes(b"")
+        portable_core = portable_verge / "verge-mihomo-alpha.exe"
+        portable_core.write_bytes(b"")
+        official_cli = empty_local / "agy" / "bin" / "agy.exe"
+        official_cli.parent.mkdir(parents=True)
+        official_cli.write_bytes(b"")
+        reg_path_cli = custom_cli_dir / "agy.exe"
+        reg_path_cli.write_bytes(b"")
+
+        env = {"LOCALAPPDATA": str(empty_local), "ProgramFiles": str(empty_pf), "ProgramFiles(x86)": ""}
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch("session.shutil.which", return_value=None),
+            patch.object(
+                win,
+                "installed_dirs",
+                side_effect=lambda kws: [custom_app] if "antigravity" in kws else [custom_verge],
+            ),
+            patch.object(win, "running_dirs", return_value=[]),
+            patch.object(win, "env_path_dirs", return_value=[]),
+        ):
+            found = paths()
+            self.assertEqual(found["app"], app_exe)
+            self.assertEqual(found["core"], verge_core)
+            self.assertEqual(found["cli"], official_cli)
+
+        official_cli.unlink()
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch("session.shutil.which", return_value=None),
+            patch.object(win, "installed_dirs", return_value=[]),
+            patch.object(
+                win,
+                "running_dirs",
+                side_effect=lambda names: [portable_verge] if "clash-verge.exe" in names else [],
+            ),
+            patch.object(win, "env_path_dirs", return_value=[custom_cli_dir]),
+        ):
+            found = paths()
+            self.assertIsNone(found["app"])
+            self.assertEqual(found["core"], portable_core)
+            self.assertEqual(found["cli"], reg_path_cli)
+
+        chosen_core = self.folder / "picked-mihomo.exe"
+        chosen_core.write_bytes(b"")
+        core.secure_json(core.PREFS, {"paths": {"core": str(chosen_core)}})
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch("session.shutil.which", return_value=None),
+            patch.object(win, "installed_dirs", return_value=[custom_verge]),
+            patch.object(win, "running_dirs", return_value=[]),
+            patch.object(win, "env_path_dirs", return_value=[]),
+        ):
+            self.assertEqual(paths()["core"], chosen_core)
 
     def test_cli_timeout_and_auth_classes(self):
         code, out, err = win.cli_output([sys.executable, "-c", "print('ok')"], os.environ, self.folder, 5)

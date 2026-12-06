@@ -5,6 +5,7 @@ import ctypes
 import http.client
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -15,6 +16,117 @@ from pathlib import Path
 import psutil
 
 thread_state = threading.local()
+
+
+_UNINSTALL_KEYS = (
+    (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+)
+
+
+def _reg_dir(raw, is_dir=False):
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.startswith('"'):
+        end = text.find('"', 1)
+        text = text[1:end] if end > 1 else text.strip('"')
+        if not is_dir:
+            text = re.sub(r",\s*-?\d+$", "", text).strip()
+    elif not is_dir:
+        text = re.sub(r",\s*-?\d+$", "", text).strip()
+        match = re.match(r"(?i)^(.+?\.exe)(?:\s|$)", text)
+        if match:
+            text = match.group(1)
+    text = os.path.expandvars(text).strip().strip('"')
+    if not text or text.startswith("\\\\"):
+        return None
+    path = Path(text)
+    if not path.is_absolute():
+        return None
+    return path if is_dir else path.parent
+
+
+def installed_dirs(keywords):
+    needles = tuple(k.casefold() for k in keywords)
+    dirs, seen = [], set()
+    for hive, subkey in _UNINSTALL_KEYS:
+        try:
+            root = winreg.OpenKey(hive, subkey)
+        except OSError:
+            continue
+        with root:
+            count = winreg.QueryInfoKey(root)[0]
+            for i in range(count):
+                try:
+                    name = winreg.EnumKey(root, i)
+                    with winreg.OpenKey(root, name) as item:
+                        display = ""
+                        with contextlib.suppress(OSError):
+                            val = winreg.QueryValueEx(item, "DisplayName")[0]
+                            if isinstance(val, str):
+                                display = val
+                        if not any(n in f"{name} {display}".casefold() for n in needles):
+                            continue
+                        for field, is_dir in (
+                            ("InstallLocation", True),
+                            ("DisplayIcon", False),
+                            ("UninstallString", False),
+                        ):
+                            with contextlib.suppress(OSError):
+                                raw = winreg.QueryValueEx(item, field)[0]
+                                if isinstance(raw, str):
+                                    folder = _reg_dir(raw, is_dir=is_dir)
+                                    if folder is not None:
+                                        norm = os.path.normcase(str(folder))
+                                        if norm not in seen:
+                                            seen.add(norm)
+                                            dirs.append(folder)
+                except OSError:
+                    continue
+    return dirs
+
+
+def running_dirs(exe_names):
+    wanted = {n.casefold() for n in exe_names}
+    dirs, seen = [], set()
+    for proc in psutil.process_iter(["name", "exe"], ad_value=None):
+        image = proc.info["exe"]
+        if image and (proc.info["name"] or "").casefold() in wanted:
+            folder = Path(image).parent
+            norm = os.path.normcase(str(folder))
+            if norm not in seen:
+                seen.add(norm)
+                dirs.append(folder)
+    return dirs
+
+
+def env_path_dirs():
+    dirs, seen = [], set()
+    for hive, subkey in (
+        (winreg.HKEY_CURRENT_USER, r"Environment"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+    ):
+        try:
+            with winreg.OpenKey(hive, subkey) as key:
+                raw = winreg.QueryValueEx(key, "Path")[0]
+        except OSError:
+            continue
+        if not isinstance(raw, str):
+            continue
+        for entry in raw.split(os.pathsep):
+            entry = os.path.expandvars(entry.strip().strip('"'))
+            if not entry or entry.startswith("\\\\"):
+                continue
+            path = Path(entry)
+            if not path.is_absolute():
+                continue
+            norm = os.path.normcase(str(path))
+            if norm not in seen:
+                seen.add(norm)
+                dirs.append(path)
+    return dirs
 
 
 def dns_suffixes():
@@ -108,8 +220,6 @@ def owned_process(args, **kwargs):
 
 
 def cli_output(cmd, env, cwd, timeout):
-    import re
-
     with owned_process(
         cmd,
         env=env,
